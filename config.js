@@ -290,12 +290,11 @@ const CONFIG = {
     //   key        : spawn hotkey (player bar); Shift+key casts its ability
     //   artPending : no art yet (placeholder drawing); the info panel says so
     //   placeholderArt / placeholderTint : TEMPORARY borrowed sprite prefix + tint used ONLY while
-    //                <id>_walk.png is missing from assets/. Dropping the real files in needs no code change.
+    //                <id>_walk.png is missing from assets/ (still supported for other own-roster units).
     neutral: {
       bomber: { ssr: { name: 'Margentelle', id: 'margentelle', key: '0', spriteSize: 64,   // Mia's 2x art: 128 px frames
                        ability: 'infectious_love', onHit: { shock: 1 },
-                       hitFrame: { 4: 2, 8: 4 },   // placeholder; Mia to confirm the bomb-release frame
-                       placeholderArt: 'elf_ranger', placeholderTint: '#ff6fb5', artPending: true,
+                       hitFrame: { 4: 2, 8: 4 },   // Mia's 8-frame 128 px attack: bomb release on 4 (build_margentelle.py: 'RELEASE' on index 4)
                        bio: 'An unaffiliated bomber who sells her talents to the highest bidder. Confident, theatrical, and never misses a payday.',   // placeholder until Petra's bio
                        flavor: 'She marks her debts in lightning. Pay up, or freeze.' } },   // Petra
     },
