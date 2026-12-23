@@ -29,6 +29,32 @@ const CONFIG = {
   TOWER_HP: 1000,
   TOWER_WIDTH_GRIDS: 9,     // each tower occupies this many grids at its end of the stage
 
+  // ---- Siege mode (draft defaults; Standard mode ignores this block) ----
+  // 2 defensive wall layers per side before reaching the final tower:
+  //   Stage 0: Outer Wall (50% of TOWER_HP)
+  //   Stage 1: Inner Wall (75% of TOWER_HP)
+  //   Stage 2: Final Tower (100% of TOWER_HP)
+  SIEGE: {
+    wallHpFracs: [0.50, 0.75],        // Wall 1 = 500 HP, Wall 2 = 750 HP, Final Tower = 1000 HP base
+    wallNames: ['Outer Wall', 'Inner Wall', 'Final Tower'],
+    destroyAnimSec: 1.0,              // wall collapse debris + dust animation duration
+    scrollAnimSec: 0.9,               // smooth horizontal camera pan to next arena section
+    reclaimRefundPct: 1.0,            // 100% AP refund when reclaiming surviving deployed units
+    wallBreakHpBuffPct: 0.10,         // +10% minor HP buff (max HP + heal) for attacking units on wall break
+    wallBreakDebuffImmuneSec: 5.0,    // clears debuffs + temporary debuff immunity (seconds)
+    wallBreakSpeedPct: 0.10,          // +10% movement speed on wall break
+    wallBreakSpeedSec: 18.0,          // duration of +10% movement speed buff
+    objectiveBonusPerTakenPct: 0.05,  // +5% HP bonus to defending side's remaining base objectives per objective taken (+10% max on Final Tower)
+  },
+
+  // ---- Background Music ----
+  AUDIO: {
+    bgmFile: 'assets/audio/theme_medieval_hiphop.mp3?v=mar4',
+    bgmDefaultVolume: 0.20,   // music volume (0..1) until the player changes it in Settings
+    bgmMenuScale: 1.0,        // menus: user volume as-is (default 20%)
+    bgmBattleScale: 0.80,     // battles: subtle dip (default 20% x 0.80 = 16%)
+  },
+
   // ---- Economy: ACTION POINTS (AP), set by the boss. SAME rules for the player and the enemy AI ----
   // Each side starts with `start` AP and gains `perSec` AP per second up to `max`. AP are spent in whole
   // numbers (unit costs: STAT_STANDARD.apCostByRarity); the internal pool is fractional so the gauge can
@@ -336,7 +362,7 @@ const CONFIG = {
     arrow:  { speedGrids: null, wobblePx: 0, wobbleHz: 0, popFx: false },
     bubble: { speedGrids: 16, wobblePx: 4, wobbleHz: 2.5, popFx: true, radiusPx: 6 },
     orb:    { speedGrids: null, wobblePx: 1, wobbleHz: 3, popFx: false, radiusPx: 3, color: '#80deea' },   // Support (placeholder)
-    bomb:   { speedGrids: null, wobblePx: 0, wobbleHz: 0, popFx: false, radiusPx: 4, color: '#ff6fb5', blastFx: true },   // Bomber: arcs down
+    bomb:   { speedGrids: null, wobblePx: 0, wobbleHz: 0, popFx: false, radiusPx: 6, color: '#ff6fb5', blastFx: true, shape: 'heart', arcHeightPx: 30 },   // Bomber: pink heart falling in an arc
   },
 
   // ---- Statuses (stacking effects on units; towers are immune) ----

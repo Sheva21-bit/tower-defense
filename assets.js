@@ -294,7 +294,7 @@ const ART = (function () {
         else { store.images[file] = null; resolve(null); }
       };
       img.onerror = () => { store.images[file] = null; resolve(null); };
-      img.src = M.basePath + file;
+      img.src = M.basePath + file + '?v=mar3';
     });
   }
 

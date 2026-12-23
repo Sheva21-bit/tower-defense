@@ -150,13 +150,65 @@
   let state;
   let nextUnitId = 1;
 
+  const SIEGE_CFG = Object.assign({
+    wallHpFracs: [0.50, 0.75],
+    wallNames: ['Outer Wall', 'Inner Wall', 'Final Tower'],
+    destroyAnimSec: 1.0,
+    scrollAnimSec: 0.9,
+    reclaimRefundPct: 1.0,
+    wallBreakHpBuffPct: 0.10,
+    wallBreakDebuffImmuneSec: 5.0,
+    wallBreakSpeedPct: 0.10,
+    wallBreakSpeedSec: 18.0,
+    objectiveBonusPerTakenPct: 0.05,
+  }, C.SIEGE || {});
+
+  let currentMode = (() => {
+    try {
+      const m = new URLSearchParams(location.search).get('mode');
+      return m === 'siege' ? 'siege' : 'standard';
+    } catch (e) { return 'standard'; }
+  })();
+
+  function makeObjective(stageIdx, takenCount) {
+    const baseHp = stageIdx < 2
+      ? Math.round(C.TOWER_HP * (SIEGE_CFG.wallHpFracs[stageIdx] || 0.5))
+      : C.TOWER_HP;
+    const bonusPct = (takenCount || 0) * SIEGE_CFG.objectiveBonusPerTakenPct;
+    const maxHp = Math.round(baseHp * (1 + bonusPct));
+    return {
+      hp: maxHp, maxHp, baseMaxHp: baseHp, bonusPct,
+      hitShakeT: 0, hitFlashT: 0, hitShakeDur: 0.22, hitFlashDur: 0.14,
+    };
+  }
+
   function newStats() { return { spawned: {}, abilityUses: {}, damageBy: {}, kills: {}, projectiles: 0 }; }
 
   function newGame(opts) {
     opts = opts || {};
+    if (opts.mode === 'siege' || opts.mode === 'standard') currentMode = opts.mode;
+    const isSiege = currentMode === 'siege';
     vfx.shake = null; vfx.kicks = []; vfx.pending = [];
     vfx.screenOn = loadShakePref();   // the menu's Settings may have changed td.screenShake since the last match
+    const siegeObj = isSiege ? {
+      stage: { player: 0, enemy: 0 },
+      taken: { player: 0, enemy: 0 },
+      phase: 'fight',           // 'fight' | 'destroy' | 'scroll' | 'choose'
+      breachedTeam: null,
+      phaseT: 0,
+      debris: [],
+      dust: [],
+      scrollOffsetPx: 0,
+      scrollFromPx: 0,
+      scrollToPx: 0,
+      toast: null,
+      lastPlayerChoice: null,
+      lastEnemyChoice: null,
+      wallBreakCount: { player: 0, enemy: 0 },
+    } : null;
     state = {
+      mode: currentMode,
+      siege: siegeObj,
       time: 0,
       units: [],
       projectiles: [],           // ranger shots in flight (gameplay: damage applies on arrival)
@@ -165,9 +217,12 @@
       effects: [],               // visual only: rings, beams, floating text...
       corpses: [],               // visual only: dying units playing their death animation
       nums: [],                  // visual only: floating damage / heal numbers
-      towers: {
-        player: { hp: C.TOWER_HP, maxHp: C.TOWER_HP },
-        enemy:  { hp: C.TOWER_HP, maxHp: C.TOWER_HP },
+      towers: isSiege ? {
+        player: makeObjective(0, 0),
+        enemy:  makeObjective(0, 0),
+      } : {
+        player: { hp: C.TOWER_HP, maxHp: C.TOWER_HP, baseMaxHp: C.TOWER_HP, bonusPct: 0, hitShakeT: 0, hitFlashT: 0, hitShakeDur: 0.22, hitFlashDur: 0.14 },
+        enemy:  { hp: C.TOWER_HP, maxHp: C.TOWER_HP, baseMaxHp: C.TOWER_HP, bonusPct: 0, hitShakeT: 0, hitFlashT: 0, hitShakeDur: 0.22, hitFlashDur: 0.14 },
       },
       resource: C.AP.start,        // player AP (fractional pool; whole AP = apWhole(resource))
       enemyResource: C.AP.start,   // enemy AP: same rules (CONFIG.AP)
@@ -180,6 +235,10 @@
       debug: state ? state.debug : false, // keep debug toggle across restarts
     };
     document.getElementById('overlay').classList.add('hidden');
+    const scEl = document.getElementById('siege-choice');
+    if (scEl) scEl.classList.add('hidden');
+    const mb = document.getElementById('mode-badge');
+    if (mb) mb.classList.toggle('on', currentMode === 'siege');
     if (info && info.unit) closeInfo();   // live unit belongs to the old match
   }
 
@@ -196,6 +255,10 @@
       type: t,
       x: atX != null ? atX : TOWER_FRONT[team],   // position in GRIDS
       hp: t.hp,
+      maxHp: t.hp,
+      debuffImmuneT: 0,
+      siegeSpeedT: 0,
+      siegeSpeedMult: 1,
       cooldown: 0,               // seconds until next attack allowed
       abilityCd: A ? (A.firstCooldownSec != null ? A.firstCooldownSec : A.cooldownSec) : 0,
       stun: 0,                   // seconds of stun left
@@ -422,10 +485,15 @@
   }
 
   function damageTower(team, amount, source) {
-    const before = state.towers[team].hp;
-    state.towers[team].hp = Math.max(0, before - amount);
-    dmgNumber({ tower: team }, before - state.towers[team].hp, 'white');
-    if (before > state.towers[team].hp) vfxKick('tower', 0);   // visual only (rate-limited camera shake)
+    const t = state.towers[team];
+    const before = t.hp;
+    t.hp = Math.max(0, before - amount);
+    dmgNumber({ tower: team }, before - t.hp, 'white');
+    if (before > t.hp) {
+      vfxKick('tower', 0);   // visual only (rate-limited camera shake)
+      t.hitShakeT = t.hitShakeDur || 0.22;
+      t.hitFlashT = t.hitFlashDur || 0.14;
+    }
     if (source) {
       const sid = source.type.id;
       state.stats.damageBy[sid] = (state.stats.damageBy[sid] || 0) + amount;
@@ -435,7 +503,7 @@
   /** Heal a unit (capped at max HP); shows a green +N. Returns the amount healed. */
   function healUnit(u, amount) {
     if (!u || u.hp <= 0 || !(amount > 0)) return 0;
-    const h = Math.min(amount, u.type.hp - u.hp);
+    const h = Math.min(amount, (u.maxHp || u.type.hp) - u.hp);
     if (h <= 0) return 0;
     u.hp += h;
     dmgNumber(u, h, 'green');
@@ -580,7 +648,7 @@
   // ---------------- Statuses ----------------
   /** Add `stacks` of a status to a unit (towers aren't units, so they're immune). */
   function addStatus(target, id, stacks, source) {
-    if (!target || target.hp <= 0 || !(stacks > 0)) return 0;
+    if (!target || target.hp <= 0 || !(stacks > 0) || target.debuffImmuneT > 0) return 0;
     if (id === 'shock') return addShock(target, source);
     if (id !== 'lifesteal') { console.warn('[status] unknown status', id); return 0; }
     const S = C.STATUSES.lifesteal;
@@ -624,6 +692,7 @@
   /** Shock (Margentelle): ONE instance per unit, no stacking. Re-applying while active refreshes the duration;
    *  the tick schedule keeps running (a refresh never adds or resets a tick). */
   function addShock(target, source) {
+    if (!target || target.debuffImmuneT > 0) return 0;
     const S = C.STATUSES.shock;
     const sh = target.shock;
     if (sh && state.time <= sh.until + 1e-9) {
@@ -651,7 +720,7 @@
   }
   /** Short freeze: no moving / attacking / casting for `sec` (pose held). Doesn't stack: takes the longer. */
   function freeze(u, sec) {
-    if (!u || u.hp <= 0 || u.type.ccImmune || !(sec > 0)) return;
+    if (!u || u.hp <= 0 || u.type.ccImmune || u.debuffImmuneT > 0 || !(sec > 0)) return;
     u.freezeT = Math.max(u.freezeT || 0, sec);
     if (u.anim) { u.anim.stopT = Math.max(u.anim.stopT || 0, sec); u.anim.stopFr = null; }   // visual: hold the pose
   }
@@ -967,8 +1036,209 @@
   // ------------------------------------------------------------------
   // Update
   // ------------------------------------------------------------------
+  function siegeToast(text, dur) {
+    if (!state || !state.siege) return;
+    state.siege.toast = { text, t: 0, dur: dur || 3.2 };
+  }
+
+  function applyWallBreakBuffs(atkTeam) {
+    const sg = state.siege;
+    if (!sg) return;
+    sg.wallBreakCount[atkTeam] = (sg.wallBreakCount[atkTeam] || 0) + 1;
+    for (const u of state.units) {
+      if (u.team !== atkTeam || u.hp <= 0) continue;
+      const addHp = Math.max(1, Math.round(u.type.hp * SIEGE_CFG.wallBreakHpBuffPct));
+      u.maxHp = (u.maxHp || u.type.hp) + addHp;
+      u.hp = Math.min(u.maxHp, u.hp + addHp);
+      // Clear debuffs + temporary debuff immunity
+      u.stun = 0; u.trapT = 0; u.ls = []; u.shock = null; u.freezeT = 0; u.tauntBy = null; u.tauntT = 0;
+      u.debuffImmuneT = Math.max(u.debuffImmuneT || 0, SIEGE_CFG.wallBreakDebuffImmuneSec);
+      // +10% movement speed
+      u.siegeSpeedMult = +(1 + SIEGE_CFG.wallBreakSpeedPct).toFixed(4);
+      u.siegeSpeedT = SIEGE_CFG.wallBreakSpeedSec;
+      dmgNumber(u, addHp, 'green');
+    }
+  }
+
+  function applySiegeUnitChoice(team, choice) {
+    const list = state.units.filter((u) => u.team === team && u.hp > 0);
+    if (choice === 'reclaim') {
+      let refund = 0;
+      for (const u of list) {
+        refund += (u.type.cost || 0) * SIEGE_CFG.reclaimRefundPct;
+        u.hp = 0;
+      }
+      state.units = state.units.filter((u) => u.hp > 0);
+      if (team === 'player') state.resource = Math.min(C.AP.max, state.resource + refund);
+      else state.enemyResource = Math.min(C.AP.max, state.enemyResource + refund);
+      return { choice: 'reclaim', count: list.length, refund: Math.round(refund * 10) / 10 };
+    }
+    if (choice === 'fallback') {
+      const base = TOWER_FRONT[team];
+      const dir = team === 'player' ? 1 : -1;
+      list.forEach((u, idx) => {
+        u.x = Math.max(TOWER_FRONT.player + 1, Math.min(TOWER_FRONT.enemy - 1, base + dir * (3 + (idx % 5) * 2.2)));
+        u.charge = null; u.hop = null; u.knock = null; u.target = null; u.state = 'walk';
+        if (u.anim) { u.anim.lastX = u.x; u.anim.px = Math.round(gridToPx(u.x)); }
+      });
+      return { choice: 'fallback', count: list.length, refund: 0 };
+    }
+    // 'remain': hold current deployed positions cleanly
+    list.forEach((u) => { u.charge = null; u.hop = null; u.knock = null; });
+    return { choice: 'remain', count: list.length, refund: 0 };
+  }
+
+  function pickEnemySiegeChoice(breachedTeam) {
+    const enemies = state.units.filter((u) => u.team === 'enemy' && u.hp > 0);
+    if (!enemies.length) return 'remain';
+    const avgHpFrac = enemies.reduce((s, u) => s + u.hp / (u.maxHp || u.type.hp), 0) / enemies.length;
+    if (avgHpFrac < 0.45 && state.enemyResource < 6) return 'reclaim';
+    if (breachedTeam === 'enemy') return 'fallback';
+    return 'remain';
+  }
+
+  function showSiegeChoiceOverlay(breachedTeam, enemyRes) {
+    const el = document.getElementById('siege-choice');
+    const sg = state.siege;
+    const allies = state.units.filter((u) => u.team === 'player' && u.hp > 0);
+    const refund = Math.round(allies.reduce((s, u) => s + (u.type.cost || 0) * SIEGE_CFG.reclaimRefundPct, 0) * 10) / 10;
+    const stageIdx = sg.stage[breachedTeam];
+    const nextName = SIEGE_CFG.wallNames[stageIdx] || 'Next Objective';
+    const bonusPct = Math.round((state.towers[breachedTeam].bonusPct || 0) * 100);
+    const sideLabel = breachedTeam === 'player' ? 'Your' : 'Enemy';
+    const titleEl = document.getElementById('sc-title');
+    const subEl = document.getElementById('sc-sub');
+    const recSub = document.getElementById('sc-reclaim-sub');
+    if (titleEl) titleEl.textContent = `${sideLabel} Wall Fallen — Next: ${nextName}${bonusPct > 0 ? ' (+' + bonusPct + '% HP)' : ''}`;
+    const enemyNote = enemyRes && enemyRes.count > 0
+      ? ` Enemy ${enemyRes.choice === 'reclaim' ? 'reclaimed ' + enemyRes.count + ' units' : enemyRes.choice === 'fallback' ? 'fell back' : 'held formation'}.`
+      : '';
+    if (subEl) subEl.textContent = `${allies.length} allied unit${allies.length === 1 ? '' : 's'} deployed.${enemyNote} Choose orders:`;
+    if (recSub) recSub.textContent = `Refund +${refund} AP (cap ${C.AP.max})`;
+    if (el) el.classList.remove('hidden');
+  }
+
+  function resolveSiegePlayerChoice(choice) {
+    if (!state || !state.siege || state.siege.phase !== 'choose') return null;
+    const res = applySiegeUnitChoice('player', choice);
+    state.siege.lastPlayerChoice = res;
+    state.siege.phase = 'fight';
+    const el = document.getElementById('siege-choice');
+    if (el) el.classList.add('hidden');
+    const lbl = choice === 'reclaim' ? `Reclaimed ${res.count} unit${res.count === 1 ? '' : 's'} (+${res.refund} AP)`
+      : choice === 'fallback' ? 'Allied units fell back to staging line'
+      : 'Allied units remain deployed';
+    siegeToast(lbl, 2.8);
+    return res;
+  }
+
+  function startSiegeWallBreak(defTeam) {
+    const sg = state.siege;
+    sg.phase = 'destroy';
+    sg.breachedTeam = defTeam;
+    sg.phaseT = 0;
+    state.projectiles = [];
+    state.timers = [];
+    vfxKick('tower', 0);
+    // Spawn dramatic stone/timber debris chunks + dust plumes at the broken wall
+    const tw = gridToPx(C.TOWER_WIDTH_GRIDS);
+    const wx = defTeam === 'player' ? tw * 0.55 : C.STAGE_WIDTH_PX - tw * 0.55;
+    const dir = defTeam === 'player' ? 1 : -1;
+    sg.debris = [];
+    for (let i = 0; i < 28; i++) {
+      sg.debris.push({
+        x: wx + (Math.random() - 0.5) * 60,
+        y: C.GROUND_Y_PX - 15 - Math.random() * 140,
+        vx: (dir * (45 + Math.random() * 130)) + (Math.random() - 0.5) * 80,
+        vy: -(80 + Math.random() * 180),
+        sz: 4 + Math.floor(Math.random() * 8),
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 10,
+        col: i % 4 === 0 ? '#6d4c3d' : i % 3 === 0 ? '#8c96b2' : '#525b78',
+      });
+    }
+    sg.dust = [];
+    for (let i = 0; i < 14; i++) {
+      sg.dust.push({
+        x: wx + (Math.random() - 0.5) * 80,
+        y: C.GROUND_Y_PX - 8 - Math.random() * 55,
+        r: 12 + Math.random() * 20,
+        vy: -(16 + Math.random() * 24),
+        vx: (Math.random() - 0.5) * 28,
+      });
+    }
+  }
+
+  function updateSiegeTransition(dt) {
+    const sg = state.siege;
+    if (!sg || sg.phase === 'fight') return false;
+    sg.phaseT += dt;
+    if (sg.phase === 'destroy') {
+      for (const d of sg.debris) {
+        d.vy += 460 * dt;
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        if (d.y > C.GROUND_Y_PX - 4) { d.y = C.GROUND_Y_PX - 4; d.vy *= -0.25; d.vx *= 0.6; }
+        d.rot += d.vrot * dt;
+      }
+      for (const p of sg.dust) {
+        p.x += p.vx * dt; p.y += p.vy * dt; p.r += 14 * dt;
+      }
+      if (sg.phaseT >= SIEGE_CFG.destroyAnimSec) {
+        const defTeam = sg.breachedTeam;
+        sg.stage[defTeam] += 1;
+        sg.taken[defTeam] += 1;
+        state.towers[defTeam] = makeObjective(sg.stage[defTeam], sg.taken[defTeam]);
+        sg.phase = 'scroll';
+        sg.phaseT = 0;
+        sg.scrollFromPx = sg.scrollOffsetPx;
+        sg.scrollToPx = sg.scrollOffsetPx + (defTeam === 'enemy' ? 240 : -240);
+      }
+      return true;
+    }
+    if (sg.phase === 'scroll') {
+      const k = Math.min(1, sg.phaseT / Math.max(0.05, SIEGE_CFG.scrollAnimSec));
+      // Smooth cubic ease-in-out
+      const ease = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+      sg.scrollOffsetPx = sg.scrollFromPx + (sg.scrollToPx - sg.scrollFromPx) * ease;
+      if (k >= 1) {
+        sg.scrollOffsetPx = sg.scrollToPx;
+        const defTeam = sg.breachedTeam;
+        const atkTeam = defTeam === 'player' ? 'enemy' : 'player';
+        applyWallBreakBuffs(atkTeam);
+        const enemyChoice = pickEnemySiegeChoice(defTeam);
+        const enemyRes = applySiegeUnitChoice('enemy', enemyChoice);
+        sg.lastEnemyChoice = enemyRes;
+        const allies = state.units.filter((u) => u.team === 'player' && u.hp > 0);
+        if (allies.length > 0 && !state.sandbox) {
+          sg.phase = 'choose';
+          sg.phaseT = 0;
+          showSiegeChoiceOverlay(defTeam, enemyRes);
+        } else if (allies.length > 0 && state.sandbox) {
+          sg.phase = 'choose';
+          sg.phaseT = 0;
+          showSiegeChoiceOverlay(defTeam, enemyRes);
+        } else {
+          sg.phase = 'fight';
+          const nextName = SIEGE_CFG.wallNames[sg.stage[defTeam]] || 'Next Objective';
+          const bp = Math.round((state.towers[defTeam].bonusPct || 0) * 100);
+          siegeToast(`Section shifted -> ${nextName}${bp > 0 ? ' (+' + bp + '% HP)' : ''}`, 3.0);
+        }
+      }
+      return true;
+    }
+    if (sg.phase === 'choose') {
+      return true;   // paused cleanly awaiting player Reclaim / Fall back / Remain
+    }
+    return false;
+  }
+
   function update(dt) {
     if (state.over) return;
+    if (state.siege && state.siege.phase !== 'fight') {
+      updateSiegeTransition(dt);
+      return;
+    }
     state.time += dt;
 
     if (!state.sandbox) {
@@ -1014,6 +1284,8 @@
         if (u.freezeT > 0) u.freezeT = u.freezeT - dt > 1e-9 ? u.freezeT - dt : 0;
         if (u.shock) updateShock(u);           // Shock ticks (1 dmg + short freeze) even while stunned / trapped
         if (u.speedBuffT > 0) { u.speedBuffT = Math.max(0, u.speedBuffT - dt); if (u.speedBuffT <= 0) u.speedBuffMult = 1; }
+        if (u.siegeSpeedT > 0) { u.siegeSpeedT = Math.max(0, u.siegeSpeedT - dt); if (u.siegeSpeedT <= 0) u.siegeSpeedMult = 1; }
+        if (u.debuffImmuneT > 0) { u.debuffImmuneT = Math.max(0, u.debuffImmuneT - dt); }
         if (u.knock) {                 // being knocked back: smooth push (ease-out), no other action meanwhile
           u.knock.t += dt;
           const k = Math.min(1, u.knock.t / u.knock.dur);
@@ -1058,7 +1330,8 @@
       // 1b: then all walkers move (never through enemies: moveTo).
       for (const u of actors) {
         // Movement in grids: speedGrids (grids/sec) * dt (sec)
-        if (u.state === 'walk') moveTo(u, u.x + dirOf(u) * u.type.speedGrids * u.speedBuffMult * dt);
+        const sMult = u.siegeSpeedT > 0 ? (u.siegeSpeedMult || 1) : 1;
+        if (u.state === 'walk') moveTo(u, u.x + dirOf(u) * u.type.speedGrids * u.speedBuffMult * sMult * dt);
       }
 
       // ---- phase 2: act ----
@@ -1113,7 +1386,17 @@
     // Remove dead units
     state.units = state.units.filter((u) => u.hp > 0);
 
-    // Win / lose
+    // Siege defensive wall break vs Final Tower win / lose
+    if (state.siege) {
+      if (state.towers.player.hp <= 0 && state.siege.stage.player < 2) {
+        startSiegeWallBreak('player');
+        return;
+      }
+      if (state.towers.enemy.hp <= 0 && state.siege.stage.enemy < 2) {
+        startSiegeWallBreak('enemy');
+        return;
+      }
+    }
     if (state.towers.enemy.hp <= 0 || state.towers.player.hp <= 0) {
       state.over = true;
       state.winner = state.towers.enemy.hp <= 0 ? 'player' : 'enemy';
@@ -1123,6 +1406,15 @@
 
   /** Visual-only timers (run even after game over so death animations finish). */
   function updateVisuals(dt) {
+    for (const team of ['player', 'enemy']) {
+      const t = state.towers[team];
+      if (t.hitShakeT > 0) t.hitShakeT = Math.max(0, t.hitShakeT - dt);
+      if (t.hitFlashT > 0) t.hitFlashT = Math.max(0, t.hitFlashT - dt);
+    }
+    if (state.siege && state.siege.toast) {
+      state.siege.toast.t += dt;
+      if (state.siege.toast.t >= state.siege.toast.dur) state.siege.toast = null;
+    }
     for (const c of state.corpses) c.t += dt;
     state.corpses = state.corpses.filter((c) => {
       const spr = ART.sprite(c.type.id, c.team, 'death');
@@ -1155,7 +1447,69 @@
       banner.classList.add('hidden');
       title.classList.remove('hidden');
     }
+    updateStoryOverlay(won);
     overlay.classList.remove('hidden');
+  }
+
+  // ---- Story Mode end-of-battle controls (MAR-5 draft; only when a story chapter battle is active) ----
+  let storyResultChapter = null;   // chapter whose outro is waiting behind "Continue Story"
+  function storyBtn(id, label, cls, onClick) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.id = id; b.className = 'story-ov-btn' + (cls ? ' ' + cls : '');
+    b.textContent = label;
+    b.addEventListener('click', () => { b.blur(); onClick(); });
+    return b;
+  }
+  function storyMenuScene() {
+    if (window.TDAudio && typeof window.TDAudio.setScene === 'function') window.TDAudio.setScene('menu');
+  }
+  function updateStoryOverlay(won) {
+    const overlay = document.getElementById('overlay');
+    const old = document.getElementById('story-ov-actions');
+    if (old) old.remove();
+    const note = document.getElementById('story-ov-note');
+    if (note) note.remove();
+    overlay.classList.remove('story-battle');
+    storyResultChapter = null;
+    const S = window.TDStory;
+    const ab = S && typeof S.getActiveBattle === 'function' ? S.getActiveBattle() : null;
+    if (!ab) return;
+    overlay.classList.add('story-battle');
+    const sub = document.getElementById('overlay-sub');
+    const info = document.createElement('p');
+    info.id = 'story-ov-note';
+    info.textContent = ab.title + ' · ' + (ab.mode === 'siege' ? 'Siege' : 'Standard');
+    sub.after(info);
+    const box = document.createElement('div');
+    box.id = 'story-ov-actions';
+    if (won) {
+      // Persist completion now; the outro dialogue opens when the player presses Continue Story.
+      if (typeof S.recordBattleResult === 'function') S.recordBattleResult({ chapterId: ab.chapterId, victory: true, openOutro: false });
+      storyResultChapter = ab.chapterId;
+      sub.textContent = 'Chapter cleared!';
+      box.append(storyBtn('story-continue', 'Continue Story ▸', 'primary', () => {
+        const id = storyResultChapter;
+        overlay.classList.add('hidden');
+        storyMenuScene();
+        if (typeof S.openOutro === 'function') S.openOutro(id);
+        else S.openScene(id, 'outro', { replayOnly: false });
+      }));
+    } else {
+      sub.textContent = 'Your tower has fallen. The chapter is not lost yet.';
+      box.append(
+        storyBtn('story-retry', 'Retry Chapter', 'primary', () => {
+          const cur = S.getActiveBattle();
+          if (!cur) { newGame(); return; }
+          if (window.TDAudio && typeof window.TDAudio.setScene === 'function') window.TDAudio.setScene('battle');
+          window.Game.start({ side: cur.side, enemy: cur.enemy, mode: cur.mode });
+        }),
+        storyBtn('story-chapters', 'Story Chapters', '', () => {
+          overlay.classList.add('hidden');
+          storyMenuScene();
+          S.open({ onClose: () => { if (window.Menu && typeof window.Menu.show === 'function') window.Menu.show(); } });
+        }));
+    }
+    overlay.insertBefore(box, document.getElementById('restart'));
   }
 
   // ------------------------------------------------------------------
@@ -1199,11 +1553,144 @@
     return ART.tower(team, 'normal');
   }
 
-  function drawTower(team) {
+  const towerFlashCache = new WeakMap();
+  function towerFlashOf(art) {
+    let c = towerFlashCache.get(art);
+    if (c === undefined) {
+      c = null;
+      try {
+        const w = art.naturalWidth || art.width, h = art.naturalHeight || art.height;
+        if (w && h) {
+          c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          const g2 = c.getContext('2d');
+          g2.drawImage(art, 0, 0);
+          g2.globalCompositeOperation = 'source-in';
+          g2.fillStyle = '#fff3f0';
+          g2.fillRect(0, 0, w, h);
+        }
+      } catch (e) { c = null; }
+      towerFlashCache.set(art, c);
+    }
+    return c;
+  }
+
+  function towerDamageOffset(tower) {
+    if (!tower || !(tower.hitShakeT > 0)) return { ox: 0, oy: 0 };
+    const k = tower.hitShakeT / (tower.hitShakeDur || 0.22);
+    const amp = 4.5 * k;
+    const w = (state ? state.time : 0) * 95 + (tower.hitShakeT * 140);
+    return { ox: Math.round(Math.sin(w) * amp), oy: Math.round(Math.cos(w * 1.3) * amp * 0.35) };
+  }
+
+  function drawSiegeWall(team, stageIdx, tower) {
     const tw = gridToPx(C.TOWER_WIDTH_GRIDS);
     const x = team === 'player' ? 0 : C.STAGE_WIDTH_PX - tw;
+    const { ox, oy } = towerDamageOffset(tower);
+    const sg = state.siege;
+    const collapsing = sg && sg.phase === 'destroy' && sg.breachedTeam === team;
+    const collapseK = collapsing ? Math.min(1, sg.phaseT / Math.max(0.05, SIEGE_CFG.destroyAnimSec)) : 0;
+    const h = stageIdx === 0 ? 128 : 158;
+    const drawH = Math.max(10, Math.round(h * (1 - collapseK * 0.85)));
+    const y = C.GROUND_Y_PX - drawH + oy;
+    const wx = Math.round(x + ox);
+    const teamCol = TEAM[team].color;
+    const dmgFrac = tower.maxHp > 0 ? tower.hp / tower.maxHp : 0;
+
+    ctx.save();
+    // Main moonlit stone wall body
+    ctx.fillStyle = stageIdx === 0 ? '#4a536e' : '#3d4663';
+    ctx.fillRect(wx + 2, y, tw - 4, drawH);
+    // Stone masonry courses
+    ctx.fillStyle = stageIdx === 0 ? '#5b6584' : '#505b7d';
+    for (let row = 0; row < drawH - 10; row += 16) {
+      const off = (row / 16) % 2 ? 12 : 4;
+      for (let col = off; col < tw - 14; col += 24) {
+        ctx.fillRect(wx + col, y + row + 3, 18, 10);
+      }
+    }
+    // Reinforced iron / timber bracing
+    ctx.fillStyle = stageIdx === 0 ? '#5a3d2b' : '#2a3044';
+    ctx.fillRect(wx + 2, y + Math.round(drawH * 0.35), tw - 4, 8);
+    ctx.fillRect(wx + 2, y + Math.round(drawH * 0.72), tw - 4, 8);
+    // Battlements / crenellations
+    if (!collapsing || collapseK < 0.4) {
+      ctx.fillStyle = '#687396';
+      const merlons = stageIdx === 0 ? 4 : 5;
+      const mw = Math.floor((tw - 8) / merlons);
+      for (let i = 0; i < merlons; i++) {
+        ctx.fillRect(wx + 4 + i * mw, y - 12, mw - 5, 14);
+      }
+    }
+    // Gate / arched portcullis facing the lane
+    const gateX = team === 'player' ? wx + tw - 28 : wx + 6;
+    ctx.fillStyle = '#181c2b';
+    ctx.fillRect(gateX, C.GROUND_Y_PX - Math.min(48, drawH - 4), 22, Math.min(48, drawH - 4));
+    ctx.strokeStyle = '#7c87a8'; ctx.lineWidth = 2;
+    ctx.strokeRect(gateX, C.GROUND_Y_PX - Math.min(48, drawH - 4), 22, Math.min(48, drawH - 4));
+    // Team pennant / glowing rune brazier
+    ctx.fillStyle = teamCol;
+    const penX = team === 'player' ? wx + tw - 18 : wx + 8;
+    ctx.fillRect(penX, y + 14, 10, 26);
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillRect(penX + 2, y + 18, 6, 4);
+
+    // Damage cracks (<66% and <33% HP)
+    if (dmgFrac < 0.66) {
+      ctx.strokeStyle = '#151824'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(wx + tw * 0.5, y + 18); ctx.lineTo(wx + tw * 0.42, y + 48); ctx.lineTo(wx + tw * 0.55, y + 72);
+      if (dmgFrac < 0.33) {
+        ctx.moveTo(wx + tw * 0.25, y + 36); ctx.lineTo(wx + tw * 0.38, y + 66); ctx.lineTo(wx + tw * 0.28, y + 98);
+      }
+      ctx.stroke();
+    }
+    // Dark outline
+    ctx.strokeStyle = '#1b2033'; ctx.lineWidth = 2;
+    ctx.strokeRect(wx + 2, y, tw - 4, drawH);
+
+    // Brief bright hit flash overlay
+    if (tower.hitFlashT > 0 || (collapsing && collapseK < 0.25)) {
+      const fk = collapsing ? (1 - collapseK / 0.25) : (tower.hitFlashT / (tower.hitFlashDur || 0.14));
+      ctx.fillStyle = `rgba(255, 240, 230, ${(0.62 * fk).toFixed(3)})`;
+      ctx.fillRect(wx + 2, y, tw - 4, drawH);
+    }
+    ctx.restore();
+
+    // HP bar + Siege wall label (with +5% HP bonus badge if active)
+    if (!collapsing) {
+      const barY = Math.max(y - 26, 84);
+      const barFrame = ART.ui('towerHpbarFrame');
+      const frac = tower.maxHp > 0 ? tower.hp / tower.maxHp : 0;
+      if (barFrame) {
+        const bw = AM.UI.towerHpbarFrame.w, bh = AM.UI.towerHpbarFrame.h;
+        const bx = Math.min(Math.max(x + tw / 2 - bw / 2, 4), C.STAGE_WIDTH_PX - bw - 4);
+        drawFramedBar(barFrame, bx, barY, bw, bh, frac, '#6f6');
+      } else {
+        drawBar(x + 4, barY, tw - 8, 10, frac, '#6f6');
+      }
+      const wName = SIEGE_CFG.wallNames[stageIdx] || ('Wall ' + (stageIdx + 1));
+      const bonusStr = tower.bonusPct > 0 ? ` (+${Math.round(tower.bonusPct * 100)}%)` : '';
+      const label = `${wName.toUpperCase()} ${Math.ceil(tower.hp)}/${tower.maxHp}${bonusStr}`;
+      ctx.fillStyle = tower.bonusPct > 0 ? '#ffe082' : C.COLORS.text;
+      ctx.font = 'bold 11px sans-serif';
+      ctx.textAlign = 'center';
+      const half = ctx.measureText(label).width / 2;
+      const lx = Math.min(Math.max(x + tw / 2, half + 4), C.STAGE_WIDTH_PX - half - 4);
+      outlinedText(label, lx, barY - 6);
+    }
+  }
+
+  function drawTower(team) {
     const tower = state.towers[team];
+    if (state.siege && state.siege.stage[team] < 2) {
+      drawSiegeWall(team, state.siege.stage[team], tower);
+      return;
+    }
+    const tw = gridToPx(C.TOWER_WIDTH_GRIDS);
+    const x = team === 'player' ? 0 : C.STAGE_WIDTH_PX - tw;
     const art = towerArt(team);
+    const { ox, oy } = towerDamageOffset(tower);
 
     if (art) {
       // Sprite: base on the ground line, outer edge flush with the canvas edge so nothing is
@@ -1212,7 +1699,17 @@
       const sx = team === 'player' ? 0 : C.STAGE_WIDTH_PX - w;
       const cx = sx + w / 2;
       const top = C.GROUND_Y_PX - h;
-      ctx.drawImage(art, Math.round(sx), top, w, h);
+      ctx.drawImage(art, Math.round(sx + ox), Math.round(top + oy), w, h);
+      if (tower.hitFlashT > 0) {
+        const fk = tower.hitFlashT / (tower.hitFlashDur || 0.14);
+        const fl = towerFlashOf(art);
+        if (fl) {
+          ctx.save();
+          ctx.globalAlpha = 0.65 * fk;
+          ctx.drawImage(fl, Math.round(sx + ox), Math.round(top + oy), w, h);
+          ctx.restore();
+        }
+      }
 
       const barFrame = ART.ui('towerHpbarFrame');
       let barY, barCx;
@@ -1228,8 +1725,9 @@
         drawBar(x + 4, barY, tw - 8, 10, tower.hp / tower.maxHp, '#6f6');
       }
       // Label anchored to the inner side so it never runs off the canvas edge.
-      const label = `${TEAM[team].name.toUpperCase()}  ${Math.ceil(tower.hp)}/${tower.maxHp}`;
-      ctx.fillStyle = C.COLORS.text;
+      const bonusStr = tower.bonusPct > 0 ? `  +${Math.round(tower.bonusPct * 100)}% HP` : '';
+      const label = `${TEAM[team].name.toUpperCase()}  ${Math.ceil(tower.hp)}/${tower.maxHp}${bonusStr}`;
+      ctx.fillStyle = tower.bonusPct > 0 ? '#ffe082' : C.COLORS.text;
       ctx.font = 'bold 12px sans-serif';
       ctx.textAlign = 'center';
       const half = ctx.measureText(label).width / 2;
@@ -1833,12 +2331,35 @@
     if (u.charge) drawBashDash(u, px, C.GROUND_Y_PX - u.depth - lift, fr ? fr.spr.frameW : u.type.sizePx);
     if (fr) {
       const footY = C.GROUND_Y_PX - u.depth - lift;
+      if (u.type.flying && u.state === 'walk') {
+        // Subtle pink air-glide sparkle trail behind floating flyers (Margentelle)
+        const dir = dirOf(u), tNow = state.time || 0;
+        ctx.save();
+        for (let i = 0; i < 3; i++) {
+          const ph = ((tNow * 2.8 + u.id * 0.7 + i * 0.33) % 1);
+          const tx = Math.round(px - dir * (10 + ph * 22));
+          const ty = Math.round(footY - fr.spr.frameH * 0.35 + Math.sin(ph * 6.28 + i) * 6);
+          ctx.globalAlpha = (1 - ph) * 0.75;
+          ctx.fillStyle = i % 2 ? '#ffd1ea' : '#ff6fb5';
+          ctx.fillRect(tx - 1, ty - 1, 2, 2);
+        }
+        ctx.restore();
+      }
+      if (u.debuffImmuneT > 0) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(130, 238, 255, 0.75)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(px, footY - fr.spr.frameH * 0.48, fr.spr.frameW * 0.38, fr.spr.frameH * 0.48, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
       drawSpriteFrame(fr.spr, fr.frame, px + sx, footY, flipX(fr.spr, faceOf(u)), u.flash > 0, r.glow, lsTint(u));
       if (u.endureT > 0 && (u.endureDur || 5) - u.endureT >= 0.12) drawEndureGuard(u, px, footY, fr.spr.frameW);
       if (u.trapT > 0) drawBubble(px, footY - fr.spr.frameH * 0.45, fr.spr.frameW * 0.55, 'fx_bubble_trap', state.time);
       const top = footY - fr.spr.frameH;
       const bw = Math.max(24, fr.spr.frameW * 0.75);
-      drawUnitHpBar(px, top - 7, bw, u.hp / u.type.hp, u.team);
+      drawUnitHpBar(px, top - 7, bw, u.hp / (u.maxHp || u.type.hp), u.team);
       drawLifesteal(u, px, footY, fr.spr.frameH, px + bw / 2, top - 7);
       drawSpeedBuff(u, px - bw / 2, top - 7);
       drawRarityPips(u, px, top - 13);
@@ -2127,38 +2648,76 @@
     return true;
   }
 
+  const HEART_PAT = [
+    '011000110',
+    '122101221',
+    '123212221',
+    '123222221',
+    '012222210',
+    '001222100',
+    '000121000',
+    '000010000',
+  ];
+  function drawPixelHeart(cx, cy, pxSize, alpha) {
+    const s = pxSize || 2;
+    const ox = Math.round(cx - (9 * s) / 2), oy = Math.round(cy - (8 * s) / 2);
+    ctx.save();
+    if (alpha != null) ctx.globalAlpha = alpha;
+    ctx.shadowColor = '#ff5ca8'; ctx.shadowBlur = 6 * BLUR;
+    for (let r = 0; r < HEART_PAT.length; r++) {
+      const row = HEART_PAT[r];
+      for (let c = 0; c < row.length; c++) {
+        const ch = row[c];
+        if (ch === '0') continue;
+        ctx.fillStyle = ch === '1' ? '#6b1042' : ch === '2' ? '#ff5ca8' : '#ffd6ec';
+        ctx.fillRect(ox + c * s, oy + r * s, s, s);
+      }
+    }
+    ctx.restore();
+  }
+
   function drawProjectiles() {
     ctx.save();
     for (const p of state.projectiles) {
       const x = gridToPx(p.x);
+      const ps = (C.PROJECTILES && C.PROJECTILES[p.style]) || {};
       let hitH = 20;
+      let k = 0.5;
       if (p.target) hitH = shotHeight(p.target);   // incl. flight height for flyers
-      if (p.fromH != null && p.x0 != null) {        // from / to a flyer: slide from the launch height to the target's
+      if (p.fromH != null && p.x0 != null) {        // from / to a flyer: smooth parabolic arc down onto target
         const tx = p.target ? p.target.x : p.toX != null ? p.toX : TOWER_FRONT[p.towerTeam];
-        const span = Math.abs(tx - p.x0), k = span > 1e-6 ? Math.min(1, Math.abs(p.x - p.x0) / span) : 1;
+        const span = Math.abs(tx - p.x0);
+        k = span > 1e-6 ? Math.min(1, Math.abs(p.x - p.x0) / span) : 1;
         const kk = p.style === 'bomb' ? k * k : k;   // bombs accelerate down
-        hitH = p.fromH + (hitH - p.fromH) * kk;
+        const arcLift = (p.style === 'bomb' || ps.shape === 'heart') ? Math.sin(k * Math.PI) * (ps.arcHeightPx || 30) : 0;
+        hitH = p.fromH + (hitH - p.fromH) * kk + arcLift;
       }
       let y = C.GROUND_Y_PX - p.depth - hitH;
       const d = p.dir || (p.team === 'player' ? 1 : -1);   // flight direction (set when fired)
-      const ps = (C.PROJECTILES && C.PROJECTILES[p.style]) || {};
       if (ps.wobblePx) y += Math.sin((state.time - (p.born || 0)) * ps.wobbleHz * Math.PI * 2) * ps.wobblePx;
       if (p.style === 'bubble') { drawBubble(x, y, ps.radiusPx || 6, 'fx_bubble', state.time - (p.born || 0)); continue; }
-      const bombArt = p.style === 'bomb' ? ART.fx('fx_bomb') : null;
-      if (bombArt) {
-        const f = Math.floor((state.time - (p.born || 0)) * (bombArt.fps || 10)) % bombArt.frames;
-        ctx.drawImage(bombArt.img, f * bombArt.srcW, 0, bombArt.srcW, bombArt.srcH, Math.round(x - bombArt.w / 2), Math.round(y - bombArt.h / 2), bombArt.w, bombArt.h);
+      if (p.style === 'bomb' || ps.shape === 'heart') {
+        // Crisp pixel-art pink heart falling in a smooth arc with drifting sparkle / mini-heart trail
+        ctx.save();
+        for (let i = 1; i <= 3; i++) {
+          const tx = Math.round(x - d * i * 7);
+          const ty = Math.round(y - (k < 0.45 ? -i * 2.5 : i * 4.5));
+          ctx.globalAlpha = 0.72 - i * 0.18;
+          ctx.fillStyle = i === 1 ? '#ffd1ea' : '#ff6fb5';
+          ctx.fillRect(tx - 1, ty - 1, i === 1 ? 3 : 2, i === 1 ? 3 : 2);
+        }
+        ctx.restore();
+        drawPixelHeart(x, y, 2, 1);
         continue;
       }
-      if (p.style === 'bomb' || p.style === 'orb') {   // placeholders until FX art: dark bomb with a pink glow / cyan orb
+      if (p.style === 'orb') {   // Support orb
         const r = ps.radiusPx || 4;
         ctx.save();
         ctx.shadowColor = ps.color || '#fff'; ctx.shadowBlur = 8 * BLUR;
-        ctx.fillStyle = p.style === 'bomb' ? '#3a1030' : (ps.color || '#80deea');
+        ctx.fillStyle = ps.color || '#80deea';
         ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
         ctx.shadowBlur = 0;
         ctx.strokeStyle = ps.color || '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
-        if (p.style === 'bomb') { ctx.fillStyle = '#ffeb3b'; ctx.fillRect(x - 1, y - r - 3, 2, 3); }   // fuse spark
         ctx.restore();
         continue;
       }
@@ -2417,10 +2976,18 @@
           ctx.drawImage(fxa.img, f * fxa.srcW, 0, fxa.srcW, fxa.srcH, Math.round(cx - fxa.w / 2), gy - fxa.h + 4, fxa.w, fxa.h);
           break;
         }
-        ctx.fillStyle = 'rgba(255,111,181,0.55)';
-        ctx.beginPath(); ctx.arc(cx, gy - 8, 4 + 10 * k, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,111,181,0.48)';
+        ctx.beginPath(); ctx.arc(cx, gy - 8, 4 + 12 * k, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#ff80c0';
         ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.ellipse(cx, gy + 1, Math.max(3, gridToPx(e.rGrids) * (0.5 + 0.5 * k)), 5, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath(); ctx.ellipse(cx, gy + 1, Math.max(4, gridToPx(e.rGrids) * (0.5 + 0.5 * k)), 5, 0, 0, Math.PI * 2); ctx.stroke();
+        // Cute pixel-art heart splash particles
+        for (let i = 0; i < 4; i++) {
+          const ang = -Math.PI * 0.85 + (i / 3) * Math.PI * 0.7;
+          const hx = cx + Math.cos(ang) * (6 + 18 * k);
+          const hy = gy - 8 + Math.sin(ang) * (6 + 18 * k);
+          drawPixelHeart(hx, hy, 1, Math.max(0, 1 - k));
+        }
         break;
       }
       case 'heartbomb': {   // Infectious Love: a heart falls from her to the zone, then bursts over it
@@ -2431,12 +2998,9 @@
         ctx.globalAlpha = 1;
         if (fallK < 1) {
           const sy = gy - (u ? shotHeight(u) : 50);
-          const y = sy + (gy - 6 - sy) * fallK * fallK;
+          const y = sy + (gy - 6 - sy) * fallK * fallK - Math.sin(fallK * Math.PI) * 26;
           const x = gridToPx(e.x0) + (zc - gridToPx(e.x0)) * fallK;
-          ctx.fillStyle = '#ff4f9a'; ctx.strokeStyle = '#3a1030'; ctx.lineWidth = 1.5;
-          ctx.beginPath();   // little heart
-          ctx.moveTo(x, y + 5); ctx.bezierCurveTo(x - 9, y - 2, x - 4, y - 9, x, y - 4); ctx.bezierCurveTo(x + 4, y - 9, x + 9, y - 2, x, y + 5);
-          ctx.fill(); ctx.stroke();
+          drawPixelHeart(x, y, 2, 1);
           break;
         }
         const bk = (e.t - e.fall) / Math.max(0.01, e.dur - e.fall);
@@ -2586,6 +3150,51 @@
     updateApHud();                 // AP counter + pip gauge: DOM overlay (#ap-hud), integer-scaled pixel art
     ctx.textAlign = 'right';
     txt(state.sandbox ? 'Sandbox: enemy AI off' : `Enemy next spawn: ${enemyNextSpawnEta().toFixed(1)}s`, C.STAGE_WIDTH_PX - 12, 26);
+    if (state.siege) {
+      const sg = state.siege;
+      const cx = C.STAGE_WIDTH_PX / 2;
+      const compact = typeof window !== 'undefined' && (window.innerHeight <= 540 || window.innerWidth <= 920);
+      const y0 = compact ? 66 : 46;
+      const drawPips = (team, xStart, dir) => {
+        const stg = sg.stage[team];
+        const labels = ['W1', 'W2', 'T'];
+        for (let i = 0; i < 3; i++) {
+          const px = xStart + dir * (i * 26);
+          const fallen = i < stg;
+          const active = i === stg;
+          ctx.fillStyle = fallen ? '#2a2028cc' : active ? (team === 'player' ? '#2c5ca8ee' : '#a8322cee') : '#1c233bcc';
+          ctx.fillRect(px - 11, y0 - 9, 22, 16);
+          ctx.strokeStyle = active ? '#ffd54f' : fallen ? '#665' : '#6c79a6';
+          ctx.lineWidth = active ? 2 : 1;
+          ctx.strokeRect(px - 11, y0 - 9, 22, 16);
+          ctx.fillStyle = fallen ? '#887' : '#fff';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(labels[i], px, y0 + 3);
+        }
+      };
+      drawPips('player', cx - 34, -1);
+      drawPips('enemy', cx + 34, 1);
+      ctx.fillStyle = '#ffe082';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.textAlign = 'center';
+      outlinedText('SIEGE', cx, y0 + 3);
+      if (sg.toast) {
+        const alpha = Math.min(1, (sg.toast.dur - sg.toast.t) / 0.5);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.font = 'bold 13px sans-serif';
+        const tw2 = ctx.measureText(sg.toast.text).width + 20;
+        ctx.fillStyle = 'rgba(16, 22, 40, 0.86)';
+        ctx.fillRect(cx - tw2 / 2, y0 + 16, tw2, 22);
+        ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 1.5;
+        ctx.strokeRect(cx - tw2 / 2, y0 + 16, tw2, 22);
+        ctx.fillStyle = '#ffe082';
+        ctx.textAlign = 'center';
+        ctx.fillText(sg.toast.text, cx, y0 + 31);
+        ctx.restore();
+      }
+    }
   }
 
   // ---------------- AP HUD (DOM overlay top-left of the stage) ----------------
@@ -2647,6 +3256,30 @@
     ctx.fillRect(-4, -4, LW + 8, LH + 8);
     if (far) ctx.drawImage(far, 0, 0, AM.STAGE.far.w, AM.STAGE.far.h);
     const skyL = ART.stage('sky'), fgL = ART.stage('fg');
+    const scrollPx = state && state.siege ? state.siege.scrollOffsetPx : 0;
+    if (scrollPx && (bg || (skyL && fgL))) {
+      // Seamless horizontal pan across continuous moonlit causeway architecture (zero seam/gap)
+      const off = ((scrollPx % LW) + LW) % LW;
+      const im = bg || fgL;
+      if (skyL && fgL && window.StageFX) {
+        ctx.save();
+        ctx.translate(-off, 0);
+        StageFX.draw(ctx, performance.now() / 1000, skyL, fgL, ART.stage('clouds'), LW, LH);
+        ctx.translate(LW, 0);
+        ctx.scale(-1, 1);
+        ctx.translate(-LW, 0);
+        StageFX.draw(ctx, performance.now() / 1000, skyL, fgL, ART.stage('clouds'), LW, LH);
+        ctx.restore();
+      } else if (im) {
+        ctx.save();
+        ctx.drawImage(im, -off, 0, LW, LH);
+        ctx.translate(LW - off + LW, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(im, 0, 0, LW, LH);
+        ctx.restore();
+      }
+      return;
+    }
     if (skyL && fgL && window.StageFX) {
       StageFX.draw(ctx, performance.now() / 1000, skyL, fgL, ART.stage('clouds'), LW, LH);
       const sh = screenShakeOffset();
@@ -2693,6 +3326,26 @@
     drawZones('cloud');
     drawProjectiles();
     state.effects.forEach(drawEffect);
+    if (state.siege && state.siege.phase === 'destroy') {
+      const sg = state.siege;
+      const fk = Math.max(0, 1 - sg.phaseT / Math.max(0.05, SIEGE_CFG.destroyAnimSec));
+      ctx.save();
+      for (const p of sg.dust) {
+        ctx.fillStyle = `rgba(190, 198, 220, ${(0.32 * fk).toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+      }
+      for (const d of sg.debris) {
+        ctx.save();
+        ctx.translate(Math.round(d.x), Math.round(d.y));
+        ctx.rotate(d.rot);
+        ctx.fillStyle = d.col;
+        ctx.fillRect(-d.sz / 2, -d.sz / 2, d.sz, d.sz);
+        ctx.strokeStyle = '#141826'; ctx.lineWidth = 1;
+        ctx.strokeRect(-d.sz / 2, -d.sz / 2, d.sz, d.sz);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
     drawDamageNumbers();
     ctx.restore();
     drawHud();
@@ -3409,6 +4062,18 @@
     if (k === 'n') setShowNums(!showNums);
   });
   document.getElementById('restart').addEventListener('click', () => newGame());
+  const scRec = document.getElementById('sc-reclaim');
+  const scFb  = document.getElementById('sc-fallback');
+  const scRem = document.getElementById('sc-remain');
+  if (scRec) scRec.addEventListener('click', () => resolveSiegePlayerChoice('reclaim'));
+  if (scFb)  scFb.addEventListener('click', () => resolveSiegePlayerChoice('fallback'));
+  if (scRem) scRem.addEventListener('click', () => resolveSiegePlayerChoice('remain'));
+  window.addEventListener('keydown', (e) => {
+    if (!state || !state.siege || state.siege.phase !== 'choose') return;
+    if (e.key === '1') { e.preventDefault(); e.stopImmediatePropagation(); resolveSiegePlayerChoice('reclaim'); }
+    else if (e.key === '2') { e.preventDefault(); e.stopImmediatePropagation(); resolveSiegePlayerChoice('fallback'); }
+    else if (e.key === '3') { e.preventDefault(); e.stopImmediatePropagation(); resolveSiegePlayerChoice('remain'); }
+  }, true);
 
   // ------------------------------------------------------------------
   // Main loop (delta-time based)
@@ -3492,11 +4157,17 @@
         url.searchParams.set('side', side);
         history.replaceState(history.state, '', url.toString());
       } catch (e) { /* file:// or sandboxed: fine */ }
+      if (opts.mode === 'siege' || opts.mode === 'standard') currentMode = opts.mode;
+      try {
+        const url2 = new URL(location.href);
+        if (currentMode === 'siege') url2.searchParams.set('mode', 'siege'); else url2.searchParams.delete('mode');
+        history.replaceState(history.state, '', url2.toString());
+      } catch (e) { /* ignore */ }
       if (typeof opts.auto === 'boolean') autoCast = opts.auto;
       if (!started) start();
       buildButtons();
       closeInfo();
-      newGame();
+      newGame({ mode: currentMode });
       refreshHudControls();
       matchStarted = true;
       paused = false;
@@ -3541,6 +4212,12 @@
     get state() { return state; },
     /** Flying / targeting rules (the same functions the sim uses; Brian's sim can mirror them). */
     rules: { canTarget, blocksMove, zocHolder: (u) => zocHolder(u), pickTarget: (u) => pickTarget(u), moveLimit: (u, x) => moveLimit(u, x) },
+    siege: {
+      get mode() { return currentMode; },
+      damageTower: (team, amt) => damageTower(team, amt, null),
+      resolveChoice: (playerChoice) => resolveSiegePlayerChoice(playerChoice),
+      applyUnitChoice: (team, choice) => applySiegeUnitChoice(team, choice),
+    },
     spawn: spawnUnit,
     addStatus: (t, id, n, src) => addStatus(t, id, n, src),   // test hook (statuses: lifesteal, shock)
     playerSpawn,
