@@ -360,7 +360,7 @@ const CONFIG = {
   //   popFx: small pop effect where it lands (visual)
   PROJECTILES: {
     arrow:  { speedGrids: null, wobblePx: 0, wobbleHz: 0, popFx: false },
-    bubble: { speedGrids: 16, wobblePx: 4, wobbleHz: 2.5, popFx: true, radiusPx: 6 },
+    bubble: { speedGrids: 16, wobblePx: 3, wobbleHz: 2.5, popFx: false, radiusPx: 4 },   // Pela basic shot: smaller & lighter than Bubble Trap
     orb:    { speedGrids: null, wobblePx: 1, wobbleHz: 3, popFx: false, radiusPx: 3, color: '#80deea' },   // Support (placeholder)
     bomb:   { speedGrids: null, wobblePx: 0, wobbleHz: 0, popFx: false, radiusPx: 6, color: '#ff6fb5', blastFx: true, shape: 'heart', arcHeightPx: 30 },   // Bomber: pink heart falling in an arc
   },
@@ -418,10 +418,13 @@ const CONFIG = {
     },
     rallying_charge: {   // Dia (SR Striker). Replaces Cleave.
       name: 'Rallying Charge', cooldownSec: 10, firstCooldownSec: 1,
-      rangeGrids: 2,           // allies within 2 grids in front of or behind Dia (4-grid-wide zone centred on her, incl. Dia)
-      speedBonus: 0.05,        // +5% movement speed (small by design)
-      buffSec: 6,              // doesn't stack; re-casting refreshes the duration
-      desc: 'Dia shouts and light gathers around her: allies within 2 grids on either side of her (incl. Dia) gain +5% movement speed for 6 s. Doesn\'t stack; re-cast refreshes.',
+      rangeGrids: 4,           // speed aura: allies within 4 grids on either side of Dia (8-grid span, incl. Dia)
+      speedBonus: 0.05,        // +5% movement speed
+      buffSec: 6,              // speed buff duration; doesn't stack; re-cast refreshes
+      healRangeGrids: 2,       // heal aura: allies within 2 grids on either side of Dia (4-grid span, incl. Dia)
+      healPerSec: 1,           // +1 HP/s healing (matches Raven's Life Steal)
+      healSec: 5,              // 5 s = +5 HP total (matches Raven's Life Steal duration); doesn't stack, refreshes
+      desc: 'Dia rallies the squad: allies within 2 grids on each side (incl. Dia) heal +1 HP/s for 5 s, and allies within 4 grids on each side gain +5% movement speed for 6 s. Re-cast refreshes.',
     },
     dash_strike: {
       name: 'Dash Strike', cooldownSec: 8, firstCooldownSec: 1,
@@ -434,17 +437,20 @@ const CONFIG = {
       desc: 'Bashes its target for 150% damage and stuns it for 1.5 s.',
     },
     grey_shield_bash: {   // Grey (Valkyrie SR Defender). NOT the Deva SR Defender's shield_bash above.
-      name: 'Shield Bash', cooldownSec: 20, firstCooldownSec: 2,
-      triggerGrids: 2.5,       // cast condition: an enemy within this many grids IN FRONT of him
+      name: 'Shield Bash', cooldownSec: 10, firstCooldownSec: 2,
+      triggerGrids: 2.5,       // auto-cast condition: an enemy within this many grids IN FRONT of him
       chargeGrids: 2,          // he charges forward up to this far (stops early at the enemy tower)
       chargeSpeedGrids: 10,    // charge speed, grids per second (2 grids = 0.2 s)
       knockbackGrids: 3,       // every enemy he bumps into is shoved this far (clamped at its own tower)
       knockbackSec: 0.25,      // ...as a smooth push over this long (not a teleport)
-      damagePct: 0,            // % of his damage per hit dealt to each bumped enemy (0 = no damage)
+      damage: 10,              // flat 10 damage to each enemy hit (once per charge)
+      damagePct: 50,           // equivalent % of his 20 base damage
+      allyDamageReduction: 0.05, // friendly units Grey passes by during the charge gain 5% damage reduction
+      allyBuffSec: 5,          // duration of the 5% damage reduction buff (refreshes, doesn't stack)
       interruptsAttack: true,  // a shoved unit's attack wind-up restarts (its attack timer goes back to full)
       offCycle: true,          // a charge is a move, not a swing: castable whenever ready (no wait for his slow
                                // 1.6 s attack timer), and does NOT reset his attack timer; he can't attack while charging
-      desc: 'Charges forward with his shield up. Every enemy he runs into is knocked back and its attack is interrupted; he keeps going to the end of the charge.',
+      desc: 'Charges forward with his shield up (10 s cd), dealing 10 damage to each enemy hit, knocking them back and interrupting attacks. Friendly units he passes by gain 5% damage reduction for 5 s.',
     },
     endure: {   // Brawn (Deva SR Defender)
       name: 'Endure', cooldownSec: 15, firstCooldownSec: 3,   // cooldown 15 s: PLACEHOLDER (boss)
@@ -469,11 +475,12 @@ const CONFIG = {
       damageMult: 1.6,
       desc: 'Fires a bolt through every enemy in a line up to its full range for 160% damage.',
     },
-    bubble_trap: {   // Pela (SR Ranger). Replaces Piercing Shot; tuned to be roughly equal at SR.
-      name: 'Bubble Trap', cooldownSec: 7, firstCooldownSec: 2,
+    bubble_trap: {   // Pela (SR Ranger). Reworked: 3 s cooldown after every shot; auto-triggers on 3 consecutive strikes.
+      name: 'Bubble Trap', cooldownSec: 3, firstCooldownSec: 3,
+      strikesToAutoTrigger: 3, // landing 3 consecutive basic-attack strikes auto-triggers Bubble Trap, then enters 3 s cooldown
       bubbleSpeedGrids: 14, trapRadiusGrids: 1.5, trapSec: 1.5,
       popRadiusGrids: 1.8, popDamageMult: 1.2,
-      desc: 'Launches a big water bubble at the most crowded spot in range. Enemies within 1.5 grids are trapped for 1.5 s (they float and can\'t move or attack), then it pops for 120% damage to enemies within 1.8 grids.',
+      desc: 'Launches a glowing trap bubble at the most crowded spot in range (3 s cooldown after every shot). Auto-triggers when Pela lands 3 consecutive basic-attack strikes. Trapped enemies within 1.5 grids float for 1.5 s, then it pops for 120% damage within 1.8 grids.',
     },
     nimble_shot: {   // Hera (Valkyrie SR Ranger). Replaces Piercing Shot.
       name: 'Nimble Shot', cooldownSec: 5, firstCooldownSec: 2,   // cooldown 5 s: boss said "for now"

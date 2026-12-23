@@ -262,7 +262,10 @@
     /* ---- compact layout: phones (landscape height <= 540px, or narrow portrait) ----
        Battlefield scales to fit; spawn bar = one row of portrait buttons; everything fits one viewport. */
     @media (max-height: 540px), (max-width: 760px) {
-      :root { --strip-h: 70px; --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px); }
+
+      :root { --strip-h: 114px; --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px); }
+
+
       body { padding: 0 var(--safe-r) 0 var(--safe-l); height: 100vh; height: 100dvh; overflow: hidden; box-sizing: border-box;
              justify-content: flex-start; }
       body > h1, #help, #enemy-roster, .faction-head, .group-head { display: none !important; }
@@ -318,6 +321,113 @@
       #rotate-hint button { min-width: 44px; min-height: 36px; background: none; border: 1px solid #4a5580; color: #ccd; border-radius: 6px; font-size: 16px; }
       #hud-ctl { position: static; transform: none; justify-content: center; flex-wrap: wrap; margin: 6px 0 0; }
       #buttons { margin-top: 8px; }
+    }
+
+
+    /* ---- In-game Deployed Unit Manual Ability Tray (MAR-6) ---- */
+    #ability-tray {
+      display: flex; align-items: center; gap: 8px;
+      width: min(1000px, 100%); box-sizing: border-box;
+      margin: 6px 0 0; padding: 5px 8px;
+      background: linear-gradient(180deg, #161c33 0%, #101528 100%);
+      border: 1px solid #3c4670; border-radius: 7px;
+      box-shadow: inset 0 1px 0 #ffffff14;
+      min-height: 52px;
+    }
+    .ab-tray-left {
+      display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+      flex: none; padding-right: 8px; border-right: 1px solid #2d365c;
+    }
+    .ab-tray-lbl {
+      font: bold 9px/1 sans-serif; letter-spacing: 0.9px; color: #9ea8cf;
+      text-transform: uppercase; text-align: center;
+    }
+    #tray-auto-btn {
+      padding: 5px 9px; border-radius: 5px; border: 1.5px solid #4a5580;
+      background: #1b223c; color: #ccd; font: bold 11px/1.1 sans-serif;
+      cursor: pointer; white-space: nowrap; min-height: 28px;
+      transition: border-color .12s, background .12s, color .12s;
+    }
+    #tray-auto-btn:hover { border-color: #ffd54f; color: #fff; }
+    #tray-auto-btn.on { border-color: #ffd54f; background: #2c2414; color: #ffe082; box-shadow: 0 0 8px #ffd54f44; }
+    #ability-tray-list {
+      display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0;
+      overflow-x: auto; overflow-y: hidden; padding: 1px 2px;
+      scrollbar-width: thin; -webkit-overflow-scrolling: touch; touch-action: pan-x;
+    }
+    #ability-tray-list::-webkit-scrollbar { height: 4px; }
+    #ability-tray-list::-webkit-scrollbar-thumb { background: #3c4670; border-radius: 2px; }
+    .ab-empty { font: 12px/1.2 sans-serif; color: #7e88ad; padding: 0 6px; white-space: nowrap; }
+    .ab-unit-btn {
+      position: relative; display: inline-flex; align-items: center; gap: 6px;
+      flex: none; min-width: 118px; height: 42px; padding: 3px 26px 3px 4px;
+      border-radius: 6px; border: 1.5px solid #3c4770; background: #19213b;
+      color: #eef; cursor: pointer; text-align: left; overflow: hidden;
+      transition: border-color .12s, box-shadow .12s, transform .08s;
+    }
+    .ab-unit-btn:hover, .ab-unit-btn:focus-visible { border-color: #ffe082; outline: none; }
+    .ab-unit-btn:active { transform: scale(0.97); }
+    .ab-unit-btn.ready {
+      border-color: #ffd54f; background: linear-gradient(180deg, #272318 0%, #1b223b 100%);
+      box-shadow: 0 0 10px #ffd54f66, inset 0 0 6px #ffd54f33;
+    }
+    .ab-unit-btn.queued { border-color: #6fe6ff; box-shadow: 0 0 8px #6fe6ff66; }
+    .ab-unit-btn.on-cd { opacity: 0.86; }
+    .ab-pic {
+      position: relative; width: 32px; height: 32px; flex: none;
+      border-radius: 4px; overflow: hidden; background: #0e1324; border: 1px solid #485482;
+    }
+    .ab-thumb {
+      width: 100%; height: 100%; display: block; object-fit: cover; object-position: center top;
+      image-rendering: auto;
+    }
+    .ab-thumb-ph {
+      display: flex; align-items: center; justify-content: center;
+      font: bold 11px sans-serif; color: #ccd;
+    }
+    .ab-hp {
+      position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: #000c;
+    }
+    .ab-hp i { display: block; height: 100%; background: #66bb6a; transition: width .12s; }
+    .ab-hp i.mid { background: #ffd54f; }
+    .ab-hp i.low { background: #ef5350; }
+    .ab-meta {
+      position: relative; z-index: 2; display: flex; flex-direction: column; min-width: 0; line-height: 1.15;
+    }
+    .ab-name {
+      font: bold 11px/1.15 sans-serif; color: #fff; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; max-width: 78px;
+    }
+    .ab-skill { font: 10px/1.1 sans-serif; color: #b9c5ea; white-space: nowrap; }
+    .ab-unit-btn.ready .ab-skill { color: #ffe082; }
+    .ab-cd-fill {
+      position: absolute; left: 0; top: 0; bottom: 0; z-index: 1;
+      background: rgba(8, 12, 24, 0.56); pointer-events: none;
+    }
+    .ab-cd-txt {
+      position: absolute; right: 5px; top: 50%; transform: translateY(-50%); z-index: 2;
+      font: bold 10px/1 sans-serif; color: #b0bec5; pointer-events: none;
+    }
+    .ab-unit-btn.ready .ab-cd-txt { color: #ffd54f; font-size: 13px; text-shadow: 0 0 6px #ffd54f88; }
+    .ab-unit-btn.queued .ab-cd-txt { color: #6fe6ff; }
+    .ab-strikes {
+      position: absolute; right: 4px; top: 2px; z-index: 3;
+      padding: 1px 4px; border-radius: 3px; background: #0d2238e6; border: 1px solid #4fc3f788;
+      font: bold 9px/1 sans-serif; color: #b3e5fc; pointer-events: none;
+    }
+    .ab-strikes.full { background: #1a3a4a; border-color: #ffd54f; color: #ffe082; }
+    .ab-unit-btn:has(.ab-strikes) .ab-cd-txt { top: auto; bottom: 3px; transform: none; }
+    @media (max-height: 540px), (max-width: 760px) {
+      #ability-tray { width: 100%; margin: 2px 0 0; padding: 2px 6px; min-height: 40px; height: 40px; border-radius: 0; border-left: 0; border-right: 0; gap: 6px; }
+      .ab-tray-left { padding-right: 6px; }
+      .ab-tray-lbl { display: none; }
+      #tray-auto-btn { padding: 4px 7px; font-size: 10px; min-height: 32px; }
+      .ab-unit-btn { min-width: 104px; height: 34px; padding: 2px 24px 2px 3px; gap: 5px; }
+      .ab-pic { width: 28px; height: 28px; }
+      .ab-name { font-size: 10px; max-width: 64px; }
+      .ab-skill { font-size: 9px; }
+      .ab-empty { font-size: 11px; }
+      #buttons { height: 68px; margin: 2px 0 0; padding: 0 6px 2px; }
     }
 
     /* ---- Siege HUD badge & tactical unit-choice overlay ---- */
@@ -385,6 +495,13 @@
       <button id="menu-overlay" class="hidden" type="button">☰ Main menu</button>
     </div>
   </div>
+  <div id="ability-tray" class="is-empty" role="region" aria-label="Deployed unit abilities">
+    <div class="ab-tray-left">
+      <span class="ab-tray-lbl">Abilities</span>
+      <button id="tray-auto-btn" type="button" aria-pressed="false">AUTO: OFF</button>
+    </div>
+    <div id="ability-tray-list"></div>
+  </div>
   <div id="buttons"></div>
   <div id="info-panel" class="hidden" role="dialog" aria-label="Unit info" aria-labelledby="ip-name"><div class="ip-box"></div></div>
   <div id="help">Keys: 1–3 Common · 4–6 SR (each Striker, Defender, Ranger) · 0 Margentelle (SSR; hover a button for its ability) &nbsp;·&nbsp;
@@ -393,13 +510,13 @@
     A auto-cast on/off &nbsp;·&nbsp; N damage numbers on/off &nbsp;·&nbsp; F swap sides &nbsp;·&nbsp; R restart &nbsp;·&nbsp; G debug grid / ranges</div>
 
   <!-- Plain scripts, no build step: config, abilities, art manifest/loader, then game -->
-  <script src="config.js"></script>
-  <script src="audio.js"></script>
-  <script src="abilities.js"></script>
-  <script src="assets.js"></script>
-  <script src="stage_fx_data.js"></script>
-  <script src="stage_fx.js"></script>
-  <script src="game.js"></script>
+  <script src="config.js?v=mar6"></script>
+  <script src="audio.js?v=mar6"></script>
+  <script src="abilities.js?v=mar6"></script>
+  <script src="assets.js?v=mar6"></script>
+  <script src="stage_fx_data.js?v=mar6"></script>
+  <script src="stage_fx.js?v=mar6"></script>
+  <script src="game.js?v=mar6"></script>
   <!-- Main menu (Brian, see MENU.md). If this file is missing the game simply starts right away. -->
   <!-- Story Mode + Gallery & Lore data/modules (MAR-5 draft). STORY.md is never loaded at runtime. -->
   <script src="story_data.js"></script>

@@ -267,11 +267,15 @@
       shock: null,               // Shock (one instance, refreshable): { src, next, until }
       freezeT: 0,                // Shock freeze: seconds left (can't move / act)
       speedBuffT: 0, speedBuffMult: 1, // movement-speed buff (Rallying Charge); doesn't stack
+      regen: null,               // Rallying Charge heal over time: { perSec, tickSec, next, until }
+      drBuffT: 0, drBuffVal: 0,  // Grey Shield Bash ally damage reduction buff (5%)
+      consecutiveHits: 0,        // Pela Bubble Trap: consecutive landed basic-attack strikes
       hop: null,                 // short scripted move { from, to, t, dur } (e.g. Dark Cloud hop back)
       charge: null,              // shield charge in progress { left, speed, hit:Set, ... } (Grey's Shield Bash)
       knock: null,               // being knocked back { from, to, t, dur } (smooth push, can't act meanwhile)
       endureT: 0, endureFrom: 0,   // Endure (Brawn): seconds left; active from the tick after the cast
       castQueued: false,         // manual cast requested; fires when the attack is ready
+      castQueuedManual: false,   // true when queued from explicit manual player click/key
       tauntBy: null, tauntT: 0,  // taunted: must attack tauntBy while in range
       dmgTakenMult: 1,           // recomputed every tick (auras)
       state: 'walk',             // 'walk' | 'fight' | 'stunned'
@@ -414,7 +418,8 @@
     if (!target || target.hp <= 0) return 0;
     const trueDmg = opts && opts.trueDamage;     // true damage ignores armor and auras
     const enduring = endureActive(target);
-    const raw = amount * (trueDmg ? 1 : (1 - (target.type.armor || 0)) * target.dmgTakenMult * (enduring ? 1 - (target.endureDR || 0) : 1));
+    const drMult = target.drBuffT > 0 ? (1 - (target.drBuffVal || 0)) : 1;
+    const raw = amount * (trueDmg ? 1 : (1 - (target.type.armor || 0)) * target.dmgTakenMult * (enduring ? 1 - (target.endureDR || 0) : 1) * drMult);
     // Endure: a DIRECT attack (melee hit / arrow) on him queues a knockback of the attacker (applied after the tick)
     if (enduring && opts && opts.direct && source && source.hp > 0 && source.team !== target.team && raw > 0) {
       (state.pendingKnocks || (state.pendingKnocks = [])).push({ by: target, who: source });
@@ -732,6 +737,35 @@
     t.speedBuffT = Math.max(t.speedBuffT, sec);
   }
 
+  /** Heal-over-time buff (Dia's Rallying Charge): +perSec HP/s for sec (non-stacking refresh, keeps tick cadence). */
+  function buffRegen(t, perSec, sec) {
+    if (!t || t.hp <= 0 || !(perSec > 0) || !(sec > 0)) return;
+    const rg = t.regen;
+    if (rg && state.time <= rg.until + 1e-9) {
+      rg.perSec = Math.max(rg.perSec, perSec);
+      rg.until = Math.max(rg.until, state.time + sec);
+      return;
+    }
+    t.regen = { perSec, tickSec: 1, next: state.time + 1, until: state.time + sec };
+  }
+
+  function updateRegen(u) {
+    const rg = u.regen;
+    while (u.hp > 0 && rg.next <= state.time + 1e-9 && rg.next <= rg.until + 1e-6) {
+      rg.next += rg.tickSec;
+      const h = healUnit(u, rg.perSec * rg.tickSec);
+      if (h > 0) state.stats.rallyHeal = (state.stats.rallyHeal || 0) + h;
+    }
+    if (rg.next > rg.until + 1e-6) u.regen = null;
+  }
+
+  /** Damage-reduction buff (Grey's Shield Bash passed allies): doesn't stack; re-applying refreshes. */
+  function buffDR(t, reduction, sec) {
+    if (!t || t.hp <= 0 || !(reduction > 0) || !(sec > 0)) return;
+    t.drBuffVal = t.drBuffT > 0 ? Math.max(t.drBuffVal, reduction) : reduction;
+    t.drBuffT = Math.max(t.drBuffT, sec);
+  }
+
   /** Quick scripted move by dx grids over `sec` (e.g. hop back). Never behind the own
    *  tower's front, never through a living enemy, never into the enemy tower. */
   function hop(u, dx, sec) {
@@ -758,8 +792,9 @@
     if (!u || u.hp <= 0) return;
     u.hop = null;
     u.charge = Object.assign({ left: 2, speed: 10, knockGrids: 3, knockSec: 0.25, damage: 0,
-      interrupt: true, hit: new Set(), t: 0 }, opts || {});
+      allyDR: 0, allyDRSec: 5, interrupt: true, hit: new Set(), passed: new Set(), t: 0 }, opts || {});
     u.charge.hit = new Set();
+    u.charge.passed = new Set();
     u.charge.maxT = u.charge.left / Math.max(0.01, u.charge.speed) + 0.5;   // safety cap
     u.state = 'charge';
   }
@@ -787,6 +822,7 @@
     const gap = C.NO_PASS_GAP_GRIDS;
     const moved = new Map();
     // every charger's step is decided from the SAME positions, then all move (never through enemies / into the tower)
+    const prevX = chargers.map((u) => u.x);
     const dest = chargers.map((u) => moveLimit(u, u.x + dirOf(u) * Math.min(u.charge.left, u.charge.speed * dt)));
     chargers.forEach((u, i) => {
       const c = u.charge;
@@ -795,6 +831,20 @@
       u.x = dest[i];
       c.left = Math.max(0, c.left - m);
       moved.set(u, m);
+      // Friendly units Grey passes by along the charge segment gain damage reduction (once per charge)
+      if (c.allyDR > 0 && m > 1e-6) {
+        const lo = Math.min(prevX[i], u.x) - 0.35;
+        const hi = Math.max(prevX[i], u.x) + 0.35;
+        for (const a of state.units) {
+          if (a.team !== u.team || a.hp <= 0 || a === u || c.passed.has(a)) continue;
+          if (a.x >= lo && a.x <= hi) {
+            c.passed.add(a);
+            buffDR(a, c.allyDR, c.allyDRSec || 5);
+            state.stats.greyAllyDrBuffs = (state.stats.greyAllyDrBuffs || 0) + 1;
+            fx({ kind: 'text', x: a.x, text: 'Guard', color: '#90caf9', depth: a.depth, dur: 0.65 });
+          }
+        }
+      }
     });
     const bumps = [];
     for (const u of chargers) {
@@ -898,6 +948,8 @@
     burst: (u, sec) => { u.burstT = Math.max(u.burstT || 0, sec); },
     addStatus,
     buffSpeed,
+    buffRegen,
+    buffDR,
     hop,
     charge,
     knockback,
@@ -946,11 +998,13 @@
     const A = C.ABILITIES[abId];
     ABILITY_IMPL[abId].use(u, A, abilityApi);
     u.abilityCd = A.cooldownSec;
+    if (A && A.strikesToAutoTrigger) u.consecutiveHits = 0;   // Pela: strike counter resets on every Bubble Trap cast
     // Normally the ability IS this cycle's attack (attack timer restarts). offCycle abilities (Nimble Shot)
     // are an extra burst: the attack timer keeps running (a burst lock stops attacks mid-burst instead).
     if (!A.offCycle) u.cooldown = u.type.cooldownSec;
     u.castT = CAST_ANIM_SEC;
     u.castQueued = false;
+    u.castQueuedManual = false;
     state.stats.abilityUses[abId] = (state.stats.abilityUses[abId] || 0) + 1;
   }
 
@@ -964,8 +1018,10 @@
    * If the unit is mid-attack / stunned / trapped / hopping, the cast is queued and fires as
    * soon as it can act (re-checking the condition then).
    */
-  function tryCast(u) {
+  function tryCast(u, opts) {
     if (!u || u.hp <= 0 || state.over || !u.type.ability) return 'none';
+    if (opts && opts.fromUi && paused) return 'paused';
+    if (state.siege && state.siege.phase !== 'fight') return 'siege-pause';
     const abId = u.type.ability;
     const A = C.ABILITIES[abId];
     const impl = ABILITY_IMPL[abId];
@@ -975,10 +1031,13 @@
       return 'cooldown';
     }
     if (u.castQueued) return 'queued';
+    const manual = !opts || opts.manual !== false;
+    const canFn = (manual && impl.manualCanUse) ? impl.manualCanUse : impl.canUse;
     const busy = u.stun > 0 || u.trapT > 0 || u.freezeT > 0 || u.hop || u.knock || u.charge;
-    if (!busy && !impl.canUse(u, A, abilityApi)) { noTarget(u); return 'no-target'; }
+    if (!busy && !canFn.call(impl, u, A, abilityApi)) { noTarget(u); return 'no-target'; }
     if (!busy && (u.cooldown <= 0 || A.offCycle) && !(u.burstT > 0)) { doCast(u); return 'cast'; }
     u.castQueued = true;
+    u.castQueuedManual = manual;
     return 'queued';
   }
 
@@ -1011,7 +1070,9 @@
       if (p.done) continue;
       if (p.target && p.target.hp <= 0) {                               // target died: fizzle
         p.done = true;
-        if (p.style === 'bubble') fx({ kind: 'pop', x: p.x, rGrids: 0.6, color: '#b3e5fc', depth: p.depth, dur: 0.3 });
+        if (!p.onArrive && p.source && p.source.hp > 0 && p.source.type.ability === 'bubble_trap') {
+          p.source.consecutiveHits = 0;                                 // missed strike resets consecutive streak
+        }
         continue;
       }
       const tx = p.toX != null ? p.toX : p.target ? p.target.x : TOWER_FRONT[p.towerTeam];
@@ -1020,8 +1081,17 @@
         p.x = tx;
         p.done = true;
         if (p.onArrive) p.onArrive();
-        else if (p.target) { damageUnit(p.target, p.damage, p.source, { direct: true }); applyOnHit(p.onHit, p.target, p.source); }
-        else damageTower(p.towerTeam, p.damage, p.source);
+        else if (p.target) {
+          const dealt = damageUnit(p.target, p.damage, p.source, { direct: true });
+          applyOnHit(p.onHit, p.target, p.source);
+          if (p.source && p.source.hp > 0 && p.source.type.ability === 'bubble_trap') {
+            const req = (C.ABILITIES.bubble_trap && C.ABILITIES.bubble_trap.strikesToAutoTrigger) || 3;
+            if (dealt > 0) p.source.consecutiveHits = Math.min(req, (p.source.consecutiveHits || 0) + 1);
+            else p.source.consecutiveHits = 0;
+          }
+        } else {
+          damageTower(p.towerTeam, p.damage, p.source);
+        }
         const ps = C.PROJECTILES && C.PROJECTILES[p.style];
         if (!p.onArrive && p.splashGrids > 0) splash(p, tx);
         if (!p.onArrive && ps && ps.blastFx) fx({ kind: 'blast', x: tx, rGrids: p.splashGrids || 0.6, color: ps.color || '#ff6fb5', depth: p.target ? p.target.depth : p.depth, dur: 0.35 });
@@ -1283,6 +1353,8 @@
         if (u.ls.length) updateLifesteal(u);   // DoT ticks even while stunned/trapped (buffered: a lethal tick still lets it act this tick)
         if (u.freezeT > 0) u.freezeT = u.freezeT - dt > 1e-9 ? u.freezeT - dt : 0;
         if (u.shock) updateShock(u);           // Shock ticks (1 dmg + short freeze) even while stunned / trapped
+        if (u.regen) updateRegen(u);
+        if (u.drBuffT > 0) { u.drBuffT = u.drBuffT - dt > 1e-9 ? u.drBuffT - dt : 0; if (u.drBuffT <= 0) u.drBuffVal = 0; }
         if (u.speedBuffT > 0) { u.speedBuffT = Math.max(0, u.speedBuffT - dt); if (u.speedBuffT <= 0) u.speedBuffMult = 1; }
         if (u.siegeSpeedT > 0) { u.siegeSpeedT = Math.max(0, u.siegeSpeedT - dt); if (u.siegeSpeedT <= 0) u.siegeSpeedMult = 1; }
         if (u.debuffImmuneT > 0) { u.debuffImmuneT = Math.max(0, u.debuffImmuneT - dt); }
@@ -1342,11 +1414,18 @@
         // Ability (counts as this cycle's attack). Auto for the AI (and the player when Auto
         // is on); otherwise only when the player queued a manual cast.
         const abId = u.type.ability;
-        const offCycle = abId && C.ABILITIES[abId].offCycle;
-        if (abId && u.abilityCd <= 0 && (u.cooldown <= 0 || offCycle) && !(u.burstT > 0) && (autoFor(u) || u.castQueued)) {
+        const A = abId ? C.ABILITIES[abId] : null;
+        const offCycle = A && A.offCycle;
+        const reqStrikes = A && A.strikesToAutoTrigger;
+        const strikeReady = !!(reqStrikes && (u.consecutiveHits || 0) >= reqStrikes);
+        // Strike-triggered abilities (Pela's Bubble Trap) auto-cast ONLY on reaching strikesToAutoTrigger
+        // (even when Auto is off), preventing cooldown spam while still allowing manual cast when off cooldown.
+        const wantAuto = reqStrikes ? strikeReady : autoFor(u);
+        if (abId && u.abilityCd <= 0 && (u.cooldown <= 0 || offCycle) && !(u.burstT > 0) && (wantAuto || u.castQueued)) {
           const impl = ABILITY_IMPL[abId];
-          if (impl && impl.canUse(u, C.ABILITIES[abId], abilityApi)) doCast(u);
-          else if (u.castQueued) { u.castQueued = false; noTarget(u); }
+          const canFn = (u.castQueued && u.castQueuedManual && impl && impl.manualCanUse) ? impl.manualCanUse : (impl && impl.canUse);
+          if (impl && canFn && canFn.call(impl, u, A, abilityApi)) doCast(u);
+          else if (u.castQueued) { u.castQueued = false; u.castQueuedManual = false; noTarget(u); }
           if (u.hop || u.charge) continue;
         }
 
@@ -2116,6 +2195,67 @@
     ctx.restore();
   }
 
+  let hoveredAbilityUnitId = null;   // unit id highlighted from the in-game manual ability tray
+
+  /** Subtle golden selection ring + chevron on the unit hovered/focused in the manual ability tray. */
+  function drawAbilityHoverRing(u, px, footY, top) {
+    if (hoveredAbilityUnitId !== u.id) return;
+    const pulse = 0.5 + 0.5 * Math.sin(state.time * 8);
+    ctx.save();
+    ctx.strokeStyle = '#ffd54f';
+    ctx.fillStyle = 'rgba(255, 213, 79, 0.16)';
+    ctx.lineWidth = 2;
+    ctx.shadowColor = '#ffd54f';
+    ctx.shadowBlur = (6 + pulse * 5) * BLUR;
+    ctx.beginPath();
+    ctx.ellipse(px, footY + 1, 20, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Pointer chevron above head
+    const cy = top - 22 - Math.round(pulse * 2);
+    ctx.fillStyle = '#ffd54f';
+    ctx.beginPath();
+    ctx.moveTo(px, cy + 6);
+    ctx.lineTo(px - 5, cy);
+    ctx.lineTo(px + 5, cy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** Dia heal-over-time (+1 HP/s) & Grey 5% DR buff compact badges beside the HP bar. */
+  function drawExtraBuffs(u, barLeftX, barRightX, barY) {
+    if (u.regen) {
+      const x = Math.round(barRightX + 4), y = Math.round(barY - 2);
+      ctx.save();
+      ctx.fillStyle = '#81c784';
+      ctx.strokeStyle = '#0d2610';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(x + 2, y, 2, 6);
+      ctx.fillRect(x, y + 2, 6, 2);
+      ctx.restore();
+    }
+    if (u.drBuffT > 0) {
+      const ox = u.speedBuffT > 0 ? 20 : 10;
+      const x = Math.round(barLeftX - ox), y = Math.round(barY - 3);
+      ctx.save();
+      if (u.drBuffT < 1) ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(state.time * 8));
+      ctx.fillStyle = '#90caf9';
+      ctx.strokeStyle = '#0d2238';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x + 4, y);
+      ctx.lineTo(x + 8, y + 2);
+      ctx.lineTo(x + 7, y + 6);
+      ctx.lineTo(x + 4, y + 8);
+      ctx.lineTo(x + 1, y + 6);
+      ctx.lineTo(x, y + 2);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   /** Rallying Charge speed buff: small gold double chevron left of the HP bar. */
   function drawSpeedBuff(u, barLeftX, barY) {
     if (!(u.speedBuffT > 0)) return;
@@ -2354,14 +2494,16 @@
         ctx.stroke();
         ctx.restore();
       }
+      const top = footY - fr.spr.frameH;
+      drawAbilityHoverRing(u, px, footY, top);
       drawSpriteFrame(fr.spr, fr.frame, px + sx, footY, flipX(fr.spr, faceOf(u)), u.flash > 0, r.glow, lsTint(u));
       if (u.endureT > 0 && (u.endureDur || 5) - u.endureT >= 0.12) drawEndureGuard(u, px, footY, fr.spr.frameW);
       if (u.trapT > 0) drawBubble(px, footY - fr.spr.frameH * 0.45, fr.spr.frameW * 0.55, 'fx_bubble_trap', state.time);
-      const top = footY - fr.spr.frameH;
       const bw = Math.max(24, fr.spr.frameW * 0.75);
       drawUnitHpBar(px, top - 7, bw, u.hp / (u.maxHp || u.type.hp), u.team);
       drawLifesteal(u, px, footY, fr.spr.frameH, px + bw / 2, top - 7);
       drawSpeedBuff(u, px - bw / 2, top - 7);
+      drawExtraBuffs(u, px - bw / 2, px + bw / 2, top - 7);
       drawRarityPips(u, px, top - 13);
       drawStatus(u, px, top - 8);
       drawShock(u, px, footY, fr.spr.frameH);
@@ -2412,9 +2554,11 @@
     if (u.trapT > 0) drawBubble(px, top + s / 2, s * 0.75 + 4, 'fx_bubble_trap', state.time);
     if (u.ls.length) { ctx.save(); ctx.globalAlpha = lsTint(u); ctx.fillStyle = '#7b1fa2'; ctx.fillRect(px - s / 2, top, s, s); ctx.restore(); }
 
-    drawUnitHpBar(px, top - 7, Math.max(s, 18), u.hp / u.type.hp, u.team);
+    drawAbilityHoverRing(u, px, top + s, top);
+    drawUnitHpBar(px, top - 7, Math.max(s, 18), u.hp / (u.maxHp || u.type.hp), u.team);
     drawLifesteal(u, px, top + s, s, px + Math.max(s, 18) / 2, top - 7);
     drawSpeedBuff(u, px - Math.max(s, 18) / 2, top - 7);
+    drawExtraBuffs(u, px - Math.max(s, 18) / 2, px + Math.max(s, 18) / 2, top - 7);
     drawRarityPips(u, px, top - 13);
     drawStatus(u, px, top - 8);
     drawShock(u, px, top + s, s);
@@ -2695,7 +2839,12 @@
       let y = C.GROUND_Y_PX - p.depth - hitH;
       const d = p.dir || (p.team === 'player' ? 1 : -1);   // flight direction (set when fired)
       if (ps.wobblePx) y += Math.sin((state.time - (p.born || 0)) * ps.wobbleHz * Math.PI * 2) * ps.wobblePx;
-      if (p.style === 'bubble') { drawBubble(x, y, ps.radiusPx || 6, 'fx_bubble', state.time - (p.born || 0)); continue; }
+      if (p.style === 'bubble') {
+        ctx.save(); ctx.globalAlpha = 0.75;
+        drawBubble(x, y, ps.radiusPx || 4, 'fx_bubble', state.time - (p.born || 0));
+        ctx.restore();
+        continue;
+      }
       if (p.style === 'bomb' || ps.shape === 'heart') {
         // Crisp pixel-art pink heart falling in a smooth arc with drifting sparkle / mini-heart trail
         ctx.save();
@@ -2723,6 +2872,13 @@
       }
       if (p.style === 'bubble_big') {
         const by = C.GROUND_Y_PX - p.depth - 30 + Math.sin((state.time - (p.born || 0)) * 9) * 3;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(111, 230, 255, 0.9)';
+        ctx.lineWidth = 2;
+        ctx.shadowColor = '#4fc3f7';
+        ctx.shadowBlur = 10 * BLUR;
+        ctx.beginPath(); ctx.arc(x, by, 16, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
         drawBubble(x, by, 14, 'fx_bubble_trap', state.time - (p.born || 0));
         continue;
       }
@@ -3350,6 +3506,7 @@
     ctx.restore();
     drawHud();
     updateButtons();
+    updateAbilityTray();
     updateInfoPanel();
   }
 
@@ -3698,6 +3855,9 @@
         st.push(`<span class="s-ls">${C.STATUSES.lifesteal.name} ×${u.ls.length}</span> <small>(−${fmt(u.ls.length * C.STATUSES.lifesteal.hpPerStackPerSec)} HP/s, ${fmt(Math.max(0, left), 1)} s)</small>`);
       }
       if (u.speedBuffT > 0) st.push(`<span class="s-buff">Speed +${pct(u.speedBuffMult - 1)}</span> <small>(${fmt(u.speedBuffT, 1)} s)</small>`);
+      if (u.regen) st.push(`<span class="s-buff">Healing +${fmt(u.regen.perSec)} HP/s</span> <small>(${fmt(Math.max(0, u.regen.until - state.time), 1)} s)</small>`);
+      if (u.drBuffT > 0) st.push(`<span class="s-buff">Guard −${pct(u.drBuffVal)} dmg</span> <small>(${fmt(u.drBuffT, 1)} s)</small>`);
+      if (u.type.ability === 'bubble_trap') st.push(`<span class="s-cc">Strikes ${u.consecutiveHits || 0}/${(C.ABILITIES.bubble_trap && C.ABILITIES.bubble_trap.strikesToAutoTrigger) || 3}</span>`);
       if (u.shock) st.push(`<span class="s-cc">${C.STATUSES.shock.name}</span> <small>(${fmt(C.STATUSES.shock.damagePerTick)}/s, ${fmt(Math.max(0, u.shock.until - state.time), 1)} s)</small>`);
       if (u.freezeT > 0) st.push(`<span class="s-cc">Frozen</span>`);
       if (u.stun > 0) st.push(`<span class="s-cc">Stunned</span> <small>(${fmt(u.stun, 1)} s)</small>`);
@@ -3863,14 +4023,160 @@
     }
   }
 
+  // ---------------- Deployed Unit Manual Ability Tray (#ability-tray) ----------------
+  const abilityTrayEl = document.getElementById('ability-tray');
+  const abilityTrayList = document.getElementById('ability-tray-list');
+  const trayAutoBtn = document.getElementById('tray-auto-btn');
+  const abilityTrayMap = new Map();   // unit.id -> { el, nameEl, hpFill, cdFill, cdTxt, strikesEl, lastKey }
+
+  function portraitSrcFor(type) {
+    const p = ART.ui && ART.ui('portrait_' + type.id);
+    return p && p.src ? p.src : null;
+  }
+
+  function shortAbilityLabel(A) {
+    if (!A || !A.name) return '';
+    const map = {
+      'Rallying Charge': 'Rally',
+      'Shield Bash': 'Bash',
+      'Nimble Shot': 'Nimble',
+      'Dark Cloud': 'Cloud',
+      'Endure': 'Endure',
+      'Bubble Trap': 'Trap',
+      'Infectious Love': 'Heart',
+    };
+    return map[A.name] || A.name;
+  }
+
+  function createAbilityUnitBtn(u, A) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'ab-unit-btn';
+    el.dataset.unitId = String(u.id);
+    el.dataset.unitType = u.type.id;
+    const src = portraitSrcFor(u.type);
+    const thumbHtml = src
+      ? `<img class="ab-thumb" src="${src}" alt="${esc(u.type.name)}">`
+      : `<span class="ab-thumb ab-thumb-ph">${esc(u.type.short || u.type.name.slice(0, 2))}</span>`;
+    const isPela = !!(A && A.strikesToAutoTrigger);
+    el.innerHTML =
+      `<span class="ab-pic">${thumbHtml}<span class="ab-hp"><i></i></span></span>` +
+      `<span class="ab-meta"><span class="ab-name"></span><span class="ab-skill">${esc(shortAbilityLabel(A))}</span></span>` +
+      `<span class="ab-cd-fill"></span>` +
+      `<span class="ab-cd-txt"></span>` +
+      (isPela ? `<span class="ab-strikes" aria-label="Consecutive strikes"></span>` : '');
+
+    el.addEventListener('pointerenter', () => { hoveredAbilityUnitId = u.id; });
+    el.addEventListener('pointerleave', () => { if (hoveredAbilityUnitId === u.id) hoveredAbilityUnitId = null; });
+    el.addEventListener('focus', () => { hoveredAbilityUnitId = u.id; });
+    el.addEventListener('blur', () => { if (hoveredAbilityUnitId === u.id) hoveredAbilityUnitId = null; });
+    el.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      tryCast(u, { manual: true, fromUi: true });
+      el.blur();
+    });
+    return {
+      el,
+      u,
+      A,
+      nameEl: el.querySelector('.ab-name'),
+      hpFill: el.querySelector('.ab-hp i'),
+      cdFill: el.querySelector('.ab-cd-fill'),
+      cdTxt: el.querySelector('.ab-cd-txt'),
+      strikesEl: el.querySelector('.ab-strikes'),
+      lastKey: '',
+    };
+  }
+
+  function updateAbilityTray() {
+    if (!abilityTrayList || !state) return;
+    const active = state.units
+      .filter((u) => u.team === 'player' && u.hp > 0 && u.type.ability && C.ABILITIES[u.type.ability] && !C.ABILITIES[u.type.ability].pending)
+      .sort((a, b) => a.id - b.id);
+
+    const aliveIds = new Set(active.map((u) => u.id));
+    for (const [id, rec] of abilityTrayMap) {
+      if (!aliveIds.has(id)) {
+        rec.el.remove();
+        abilityTrayMap.delete(id);
+        if (hoveredAbilityUnitId === id) hoveredAbilityUnitId = null;
+      }
+    }
+
+    const emptyHint = abilityTrayList.querySelector('.ab-empty');
+    if (active.length === 0) {
+      if (!emptyHint) {
+        const span = document.createElement('span');
+        span.className = 'ab-empty';
+        span.textContent = 'Deploy SR / SSR units to trigger their abilities here';
+        abilityTrayList.appendChild(span);
+      }
+      if (abilityTrayEl) abilityTrayEl.classList.add('is-empty');
+      return;
+    }
+    if (emptyHint) emptyHint.remove();
+    if (abilityTrayEl) abilityTrayEl.classList.remove('is-empty');
+
+    // Count instances per unit type so duplicates show #1, #2, etc.
+    const totals = new Map();
+    for (const u of active) totals.set(u.type.id, (totals.get(u.type.id) || 0) + 1);
+    const seen = new Map();
+
+    for (const u of active) {
+      const A = C.ABILITIES[u.type.ability];
+      let rec = abilityTrayMap.get(u.id);
+      if (!rec) {
+        rec = createAbilityUnitBtn(u, A);
+        abilityTrayMap.set(u.id, rec);
+        abilityTrayList.appendChild(rec.el);
+      }
+      const idx = (seen.get(u.type.id) || 0) + 1;
+      seen.set(u.type.id, idx);
+      const multi = totals.get(u.type.id) > 1;
+      const baseName = u.type.name.replace(/\s*\(placeholder\)/i, '');
+      const label = multi ? `${baseName} #${idx}` : baseName;
+      const maxHp = u.maxHp || u.type.hp;
+      const hpPct = Math.max(0, Math.min(100, Math.round((u.hp / maxHp) * 100)));
+      const hpCls = hpPct <= 25 ? 'low' : hpPct <= 55 ? 'mid' : 'ok';
+      const cd = Math.max(0, u.abilityCd);
+      const cdPct = A.cooldownSec > 0 ? Math.min(100, Math.round((cd / A.cooldownSec) * 100)) : 0;
+      const ready = cd <= 0 && !state.over;
+      const queued = !!u.castQueued;
+      const strikes = A.strikesToAutoTrigger ? (u.consecutiveHits || 0) : -1;
+      const key = `${label}|${hpPct}|${hpCls}|${ready ? 1 : 0}|${queued ? 1 : 0}|${cd.toFixed(1)}|${strikes}`;
+      if (key === rec.lastKey) continue;
+      rec.lastKey = key;
+
+      rec.nameEl.textContent = label;
+      rec.hpFill.style.width = hpPct + '%';
+      rec.hpFill.className = hpCls;
+      rec.el.classList.toggle('ready', ready && !queued);
+      rec.el.classList.toggle('queued', queued);
+      rec.el.classList.toggle('on-cd', !ready);
+      rec.cdFill.style.width = ready ? '0%' : cdPct + '%';
+      rec.cdTxt.textContent = queued ? '…' : ready ? '✦' : `${cd.toFixed(1)}s`;
+      rec.el.title = `${label} — ${A.name} (${ready ? 'Ready: click to cast' : cd.toFixed(1) + 's cooldown'}) · HP ${Math.ceil(u.hp)}/${maxHp}` +
+        (A.strikesToAutoTrigger ? ` · Strikes ${strikes}/${A.strikesToAutoTrigger}` : '');
+      if (rec.strikesEl && A.strikesToAutoTrigger) {
+        const req = A.strikesToAutoTrigger;
+        rec.strikesEl.textContent = `${strikes}/${req}`;
+        rec.strikesEl.classList.toggle('full', strikes >= req);
+      }
+    }
+  }
+
   // ---------------- HUD controls: Auto toggle + side swap ----------------
   const autoBtn = document.getElementById('auto-btn');
   const swapBtn = document.getElementById('swap-btn');
   const swapOverlayBtn = document.getElementById('swap-overlay');
   const numsBtn = document.getElementById('nums-btn');
   if (numsBtn) numsBtn.addEventListener('click', (e) => { setShowNums(!showNums); e.currentTarget.blur(); });
+  if (trayAutoBtn) trayAutoBtn.addEventListener('click', (e) => { e.stopPropagation(); setAuto(!autoCast); e.currentTarget.blur(); });
   function setAuto(on) {
     autoCast = !!on;
+    try { localStorage.setItem('td.autoCast', autoCast ? '1' : '0'); } catch (e) { /* ignore */ }
     refreshHudControls();
   }
   function refreshHudControls() {
@@ -3878,7 +4184,14 @@
       autoBtn.textContent = `AUTO: ${autoCast ? 'ON' : 'OFF'}`;
       autoBtn.classList.toggle('on', autoCast);
       autoBtn.title = autoCast ? 'Your units cast abilities automatically (A to switch to manual)'
-        : 'Manual: click a glowing unit or press Shift+1..9 to use its ability (A to turn Auto on)';
+        : 'Manual: click a unit in the ability tray, a glowing unit, or Shift+1..9 (A to turn Auto on)';
+    }
+    if (trayAutoBtn) {
+      trayAutoBtn.textContent = `AUTO: ${autoCast ? 'ON' : 'OFF'}`;
+      trayAutoBtn.classList.toggle('on', autoCast);
+      trayAutoBtn.setAttribute('aria-pressed', autoCast ? 'true' : 'false');
+      trayAutoBtn.title = autoCast ? 'Auto-cast ON (manual buttons still trigger off-cooldown abilities)'
+        : 'Auto-cast OFF (click unit buttons below to cast; Pela still auto-triggers on 3 strikes)';
     }
     if (numsBtn) {
       numsBtn.classList.toggle('on', showNums);
@@ -4229,6 +4542,7 @@
     get roster() { return { player: PLAYER_ROSTER, enemy: ENEMY_ROSTER }; },
     /** Manual cast for a unit (as if clicked). */
     cast: tryCast,
+    get hoveredAbilityUnitId() { return hoveredAbilityUnitId; },
     castBySlot,
     get auto() { return autoCast; },
     get showDamageNumbers() { return showNums; },

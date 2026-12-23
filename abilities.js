@@ -52,12 +52,21 @@ const ABILITY_IMPL = {
     },
   },
 
-  // ---- Dia (named SR Striker): Rallying Charge -> allies nearby move faster ----
+  // ---- Dia (named SR Striker): Rallying Charge -> +1 HP/s heal within ±2 grids, +5% speed within ±4 grids ----
   rallying_charge: {
     canUse() { return true; },                 // Dia herself always counts as an ally in range
+    manualCanUse() { return true; },
     use(u, A, api) {
-      for (const a of api.allies(u)) if (api.dist(u, a) <= A.rangeGrids) api.buffSpeed(a, 1 + A.speedBonus, A.buffSec);
+      const healRange = A.healRangeGrids != null ? A.healRangeGrids : 2;
+      const healPerSec = A.healPerSec != null ? A.healPerSec : 1;
+      const healSec = A.healSec != null ? A.healSec : 5;
+      for (const a of api.allies(u)) {
+        const d = api.dist(u, a);
+        if (d <= A.rangeGrids) api.buffSpeed(a, 1 + A.speedBonus, A.buffSec);
+        if (d <= healRange) api.buffRegen(a, healPerSec, healSec);
+      }
       api.fx({ kind: 'rally', x: u.x, rGrids: A.rangeGrids, depth: u.depth, src: u, dur: 0.6 });
+      api.fx({ kind: 'ring', x: u.x, rGrids: healRange, color: '#81c784', depth: u.depth, dur: 0.55 });
       api.fx({ kind: 'text', x: u.x, text: 'Rally!', color: '#ffe082', depth: u.depth, dur: 0.8 });
     },
   },
@@ -226,14 +235,18 @@ const ABILITY_IMPL = {
   // (api.charge): bumped enemies are hit once per charge, knocked back smoothly (clamped at their own
   // tower; ccImmune units aren't moved) and their attack wind-up restarts. Towers are unaffected.
   grey_shield_bash: {
-    canUse(u, A, api) {           // an enemy within triggerGrids IN FRONT of him
+    canUse(u, A, api) {           // auto-cast: an enemy within triggerGrids IN FRONT of him
       return api.foes(u).some((o) => { const a = api.ahead(u, o); return a >= -0.5 && a <= A.triggerGrids; });
     },
+    manualCanUse() { return true; },   // manual cast: can charge anytime to close distance or buff allies passed
     use(u, A, api) {
+      const dmg = A.damage != null ? A.damage : u.type.damage * (A.damagePct || 0) / 100;
       api.charge(u, {
         left: A.chargeGrids, speed: A.chargeSpeedGrids,
         knockGrids: A.knockbackGrids, knockSec: A.knockbackSec,
-        damage: u.type.damage * (A.damagePct || 0) / 100,
+        damage: dmg,
+        allyDR: A.allyDamageReduction || 0,
+        allyDRSec: A.allyBuffSec || 5,
         interrupt: A.interruptsAttack !== false,
       });
     },
@@ -243,6 +256,7 @@ const ABILITY_IMPL = {
   // keeps attacking, damage reduction, and direct attackers are knocked back (Grey's knockback code). ----
   endure: {
     canUse(u, A, api) { return api.foes(u).some((o) => api.dist(u, o) <= u.type.rangeGrids); },   // an enemy within his range
+    manualCanUse() { return true; },
     use(u, A, api) { api.endure(u, A); },
   },
 
