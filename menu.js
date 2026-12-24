@@ -57,7 +57,7 @@
   const factionIds = PLAYABLE.filter((id) => C.FACTIONS && C.FACTIONS[id]);
   const validSide = (s) => factionIds.includes(s);
   const validMode = (m) => m === 'standard' || m === 'siege';
-  const DEFAULT_VOLUME = C.AUDIO && typeof C.AUDIO.bgmDefaultVolume === 'number' ? C.AUDIO.bgmDefaultVolume : 0.20;
+  const DEFAULT_VOLUME = C.AUDIO && typeof C.AUDIO.bgmDefaultVolume === 'number' ? C.AUDIO.bgmDefaultVolume : 0.17;
   function loadVolume() {
     const raw = store.get(KEYS.volume, null);
     const v = raw === null ? NaN : parseFloat(raw);
@@ -240,7 +240,7 @@
     input.addEventListener('input', () => { const v = parseFloat(input.value); prefs.volume = isFinite(v) ? Math.max(0, Math.min(1, v / 100)) : DEFAULT_VOLUME; sync(); savePref('volume'); });
     return el('label', { class: 'tdm-slider' + (prefs.sound ? '' : ' muted') },
       el('span', { class: 'tdm-slider-head' }, el('span', { class: 'tdm-tlabel' }, 'Music volume',
-        el('small', null, 'Default is low (20%) to stay behind sound effects.')), val),
+        el('small', null, 'Default is low (17%) to stay behind sound effects.')), val),
       input);
   }
   function resetPrefs() {

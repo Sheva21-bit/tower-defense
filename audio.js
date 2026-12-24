@@ -3,14 +3,14 @@
  * Uses HTML5 <audio> with seamless looping, safe autoplay unlock on first user gesture,
  * smooth menu/battle volume transitions, and two-way sync with localStorage['td.sound']
  * and the #sound-btn HUD toggle. The player's music volume lives in localStorage['td.musicVolume']
- * (0..1, default CONFIG.AUDIO.bgmDefaultVolume = 0.20); battles play at bgmBattleScale of that level.
+ * (0..1, default CONFIG.AUDIO.bgmDefaultVolume = 0.17); battles play at bgmBattleScale of that level.
  */
 (function () {
   const SOUND_KEY = 'td.sound';
   const VOL_KEY = 'td.musicVolume';
   const cfg = (window.CONFIG && window.CONFIG.AUDIO) || {};
   const BGM_FILE = cfg.bgmFile || 'assets/audio/theme_medieval_hiphop.mp3?v=mar4';
-  const DEFAULT_VOL = clampVol(typeof cfg.bgmDefaultVolume === 'number' ? cfg.bgmDefaultVolume : 0.20);
+  const DEFAULT_VOL = clampVol(typeof cfg.bgmDefaultVolume === 'number' ? cfg.bgmDefaultVolume : 0.17);
   const MENU_SCALE = typeof cfg.bgmMenuScale === 'number' ? cfg.bgmMenuScale : 1.0;
   const BATTLE_SCALE = typeof cfg.bgmBattleScale === 'number' ? cfg.bgmBattleScale : 0.80;
 

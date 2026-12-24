@@ -260,7 +260,7 @@
       siegeSpeedT: 0,
       siegeSpeedMult: 1,
       cooldown: 0,               // seconds until next attack allowed
-      abilityCd: A ? (A.firstCooldownSec != null ? A.firstCooldownSec : A.cooldownSec) : 0,
+      abilityCd: 0,               // MAR-7: every unit spawns with its ability ready (firstCooldownSec is 0 for all abilities)
       stun: 0,                   // seconds of stun left
       trapT: 0,                  // seconds of bubble trap left (floats, can't act)
       ls: [],                    // Life Steal stacks, each with its own timer: [{ src, next, until }]

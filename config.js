@@ -50,9 +50,9 @@ const CONFIG = {
   // ---- Background Music ----
   AUDIO: {
     bgmFile: 'assets/audio/theme_medieval_hiphop.mp3?v=mar4',
-    bgmDefaultVolume: 0.20,   // music volume (0..1) until the player changes it in Settings
-    bgmMenuScale: 1.0,        // menus: user volume as-is (default 20%)
-    bgmBattleScale: 0.80,     // battles: subtle dip (default 20% x 0.80 = 16%)
+    bgmDefaultVolume: 0.17,   // music volume (0..1) until the player changes it in Settings
+    bgmMenuScale: 1.0,        // menus: user volume as-is (default 17%)
+    bgmBattleScale: 0.80,     // battles: subtle dip (default 17% x 0.80 = 13.6%)
   },
 
   // ---- Economy: ACTION POINTS (AP), set by the boss. SAME rules for the player and the enemy AI ----
@@ -401,12 +401,12 @@ const CONFIG = {
   // firstCooldownSec = delay after spawning before the first use.
   ABILITIES: {
     cleave: {
-      name: 'Cleave', cooldownSec: 5, firstCooldownSec: 2,
+      name: 'Cleave', cooldownSec: 5, firstCooldownSec: 0,
       areaGrids: 2.5, damageMult: 1.3,
       desc: 'Swings through every enemy up to 2.5 grids in front for 130% damage.',
     },
     dark_cloud: {   // Raven (SR Striker). Replaces Cleave.
-      name: 'Dark Cloud', cooldownSec: 8, firstCooldownSec: 2,
+      name: 'Dark Cloud', cooldownSec: 8, firstCooldownSec: 0,
       offsetGrids: 2,          // cloud centre, in front of Raven
       radiusGrids: 2,          // enemies within this many grids of the centre are "in the cloud"
       durationSec: 5,
@@ -417,7 +417,7 @@ const CONFIG = {
       desc: 'Conjures a dark cloud 2 grids in front (radius 2 grids, 5 s). Every enemy inside or walking in gets +1 Life Steal (once per cloud). Raven hops back 2 grids.',
     },
     rallying_charge: {   // Dia (SR Striker). Replaces Cleave.
-      name: 'Rallying Charge', cooldownSec: 10, firstCooldownSec: 1,
+      name: 'Rallying Charge', cooldownSec: 10, firstCooldownSec: 0,
       rangeGrids: 4,           // speed aura: allies within 4 grids on either side of Dia (8-grid span, incl. Dia)
       speedBonus: 0.05,        // +5% movement speed
       buffSec: 6,              // speed buff duration; doesn't stack; re-cast refreshes
@@ -427,20 +427,20 @@ const CONFIG = {
       desc: 'Dia rallies the squad: allies within 2 grids on each side (incl. Dia) heal +1 HP/s for 5 s, and allies within 4 grids on each side gain +5% movement speed for 6 s. Re-cast refreshes.',
     },
     dash_strike: {
-      name: 'Dash Strike', cooldownSec: 8, firstCooldownSec: 1,
+      name: 'Dash Strike', cooldownSec: 8, firstCooldownSec: 0,
       triggerGrids: 7, dashMaxGrids: 6, damageMult: 2.5, splashGrids: 1.5, splashMult: 0.5,
       desc: 'Dashes up to 6 grids to an enemy within 7 grids and hits it for 250% damage (50% to enemies within 1.5 grids of it).',
     },
     shield_bash: {
-      name: 'Shield Bash', cooldownSec: 6, firstCooldownSec: 2,
+      name: 'Shield Bash', cooldownSec: 6, firstCooldownSec: 0,
       damageMult: 1.5, stunSec: 1.5,
       desc: 'Bashes its target for 150% damage and stuns it for 1.5 s.',
     },
     grey_shield_bash: {   // Grey (Valkyrie SR Defender). NOT the Deva SR Defender's shield_bash above.
-      name: 'Shield Bash', cooldownSec: 10, firstCooldownSec: 2,
+      name: 'Shield Bash', cooldownSec: 10, firstCooldownSec: 0,
       triggerGrids: 2.5,       // auto-cast condition: an enemy within this many grids IN FRONT of him
-      chargeGrids: 2,          // he charges forward up to this far (stops early at the enemy tower)
-      chargeSpeedGrids: 10,    // charge speed, grids per second (2 grids = 0.2 s)
+      chargeGrids: 5,          // he charges forward up to this far (stops early at the enemy tower)
+      chargeSpeedGrids: 10,    // charge speed, grids per second (5 grids = 0.5 s)
       knockbackGrids: 3,       // every enemy he bumps into is shoved this far (clamped at its own tower)
       knockbackSec: 0.25,      // ...as a smooth push over this long (not a teleport)
       damage: 10,              // flat 10 damage to each enemy hit (once per charge)
@@ -453,9 +453,9 @@ const CONFIG = {
       desc: 'Charges forward with his shield up (10 s cd), dealing 10 damage to each enemy hit, knocking them back and interrupting attacks. Friendly units he passes by gain 5% damage reduction for 5 s.',
     },
     endure: {   // Brawn (Deva SR Defender)
-      name: 'Endure', cooldownSec: 15, firstCooldownSec: 3,   // cooldown 15 s: PLACEHOLDER (boss)
+      name: 'Endure', cooldownSec: 15, firstCooldownSec: 0,   // cooldown 15 s: PLACEHOLDER (boss)
       durationSec: 5,          // he plants the shield: no walking for 5 s, but keeps attacking whatever is in range
-      damageReduction: 0.2,    // takes 20% less damage while it lasts (true damage, e.g. Life Steal ticks, ignores it
+      damageReduction: 0.1,    // takes 10% less damage while it lasts (true damage, e.g. Life Steal ticks, ignores it
                                // like it ignores armor and auras)
       knockbackGrids: 1,       // every enemy whose DIRECT attack hits him (melee hit or arrow; not DoT / AoE abilities)
       knockbackSec: 0.15,      // is shoved back 1 grid over 0.15 s (Grey's knockback: clamped at towers, ccImmune immune)
@@ -465,25 +465,25 @@ const CONFIG = {
       desc: 'Plants his shield and stands his ground: takes less damage, and every enemy whose attack hits him is knocked back.',
     },
     fortress: {
-      name: 'Fortress', cooldownSec: 8, firstCooldownSec: 1,
+      name: 'Fortress', cooldownSec: 8, firstCooldownSec: 0,
       auraGrids: 4, allyDamageReduction: 0.25,
       tauntGrids: 5, tauntSec: 3,
       desc: 'Aura: allies within 4 grids (incl. itself) take 25% less damage. Taunt: every 8 s, enemies within 5 grids that can reach it must attack it for 3 s.',
     },
     piercing_shot: {
-      name: 'Piercing Shot', cooldownSec: 6, firstCooldownSec: 2,
+      name: 'Piercing Shot', cooldownSec: 6, firstCooldownSec: 0,
       damageMult: 1.6,
       desc: 'Fires a bolt through every enemy in a line up to its full range for 160% damage.',
     },
     bubble_trap: {   // Pela (SR Ranger). Reworked: 3 s cooldown after every shot; auto-triggers on 3 consecutive strikes.
-      name: 'Bubble Trap', cooldownSec: 3, firstCooldownSec: 3,
+      name: 'Bubble Trap', cooldownSec: 3, firstCooldownSec: 0,
       strikesToAutoTrigger: 3, // landing 3 consecutive basic-attack strikes auto-triggers Bubble Trap, then enters 3 s cooldown
       bubbleSpeedGrids: 14, trapRadiusGrids: 1.5, trapSec: 1.5,
       popRadiusGrids: 1.8, popDamageMult: 1.2,
       desc: 'Launches a glowing trap bubble at the most crowded spot in range (3 s cooldown after every shot). Auto-triggers when Pela lands 3 consecutive basic-attack strikes. Trapped enemies within 1.5 grids float for 1.5 s, then it pops for 120% damage within 1.8 grids.',
     },
     nimble_shot: {   // Hera (Valkyrie SR Ranger). Replaces Piercing Shot.
-      name: 'Nimble Shot', cooldownSec: 5, firstCooldownSec: 2,   // cooldown 5 s: boss said "for now"
+      name: 'Nimble Shot', cooldownSec: 5, firstCooldownSec: 0,   // cooldown 5 s: boss said "for now"
       arrows: 2,          // arrows per cast, each a normal attack hit (standard projectile, onHit applies)
       gapSec: 0.15,       // time between arrows
       damageMult: 1.0,    // per arrow (100% = her damage per hit)
@@ -493,12 +493,12 @@ const CONFIG = {
       desc: 'Fires two arrows in quick succession at her current target, each a normal hit. If the target falls after the first arrow, the second goes to the next enemy in range (or is skipped).',
     },
     arrow_rain: {
-      name: 'Arrow Rain', cooldownSec: 9, firstCooldownSec: 2,
+      name: 'Arrow Rain', cooldownSec: 9, firstCooldownSec: 0,
       radiusGrids: 3, damageMult: 1.8,
       desc: 'Rains arrows on the most crowded spot in range: 180% damage to every enemy within 3 grids.',
     },
     infectious_love: {   // Margentelle (Unaffiliated SSR Bomber)
-      name: 'Infectious Love', cooldownSec: 12, firstCooldownSec: 4,   // cooldown 12 s: PLACEHOLDER
+      name: 'Infectious Love', cooldownSec: 12, firstCooldownSec: 0,   // cooldown 12 s: PLACEHOLDER
       damage: 20,              // flat bomb damage (Brian's balance note: start at 20; boss may raise it toward 30)
       zoneFromGrids: 0,        // the bomb covers the 2 grids in front of her: from 0 ...
       zoneToGrids: 2,          // ... to 2 grids ahead (incl. units right under her)
@@ -508,28 +508,28 @@ const CONFIG = {
       desc: 'Drops a heart bomb that hits every enemy in the 2 grids in front of her. Casts when an enemy is in that zone.',
     },
     // ---- RESERVED kits (pending: true = data only, no handler yet; units holding them never cast). ----
-    tide_mercy: { pending: true, name: 'Tide Mercy', cooldownSec: 8, firstCooldownSec: 2,   // Wynn (Tideglass, Mia)
+    tide_mercy: { pending: true, name: 'Tide Mercy', cooldownSec: 8, firstCooldownSec: 0,   // Wynn (Tideglass, Mia)
       healTotal: 15, overSec: 2, lowHpFrac: 0.5, lowHpTickBonus: 5,
       desc: 'Heals the weakest ally 15 over 2 s. If it is under half HP, each heal tick restores 5 more.' },
-    drift_shot: { pending: true, name: 'Drift Shot', cooldownSec: 8, firstCooldownSec: 2,   // Puck (Tideglass, Mia)
+    drift_shot: { pending: true, name: 'Drift Shot', cooldownSec: 8, firstCooldownSec: 0,   // Puck (Tideglass, Mia)
       damage: 20, fallSec: 0.6, radiusGrids: 1,
       desc: 'A slow arrow that bursts for 20 AoE after a short fall. If it tags a flyer, it also hits the grounded unit under it.' },
-    ash_mark: { pending: true, name: 'Ash Mark', cooldownSec: 8, firstCooldownSec: 2,      // Bram (Cinder Choir, Mia)
+    ash_mark: { pending: true, name: 'Ash Mark', cooldownSec: 8, firstCooldownSec: 0,      // Bram (Cinder Choir, Mia)
       armorDown: 2, durationSec: 2, nextHitBonus: 2,
       desc: 'Marks a target: -2 armor for 2 s; the next ally hit on it deals +2.' },
-    ember_drop: { pending: true, name: 'Ember Drop', cooldownSec: 9, firstCooldownSec: 3,   // Sable (Cinder Choir, Mia)
+    ember_drop: { pending: true, name: 'Ember Drop', cooldownSec: 9, firstCooldownSec: 0,   // Sable (Cinder Choir, Mia)
       damage: 18, radiusGrids: 1, burnSec: 1,
       desc: '18 AoE that leaves a burning puddle for 1 s.' },
-    shard_mend: { pending: true, name: 'Shard Mend', cooldownSec: 8, firstCooldownSec: 2,   // Neris (Moonshard, Gab)
+    shard_mend: { pending: true, name: 'Shard Mend', cooldownSec: 8, firstCooldownSec: 0,   // Neris (Moonshard, Gab)
       healTotal: 12, overSec: 2, debuffTickBonus: 4, cleanse: true,
       desc: 'Heals the weakest ally 12 over 2 s. If it has a debuff, cleanses it and each heal tick restores 4 more.' },
-    crescent_fall: { pending: true, name: 'Crescent Fall', cooldownSec: 9, firstCooldownSec: 3,   // Orin (Moonshard, Gab)
+    crescent_fall: { pending: true, name: 'Crescent Fall', cooldownSec: 9, firstCooldownSec: 0,   // Orin (Moonshard, Gab)
       damage: 16, radiusGrids: 1, silenceSec: 1,
       desc: '16 AoE that silences the target for 1 s (it can\'t cast its ability).' },
-    root_guard: { pending: true, name: 'Root Guard', cooldownSec: 8, firstCooldownSec: 2,    // Fern (Briarwake, Gab)
+    root_guard: { pending: true, name: 'Root Guard', cooldownSec: 8, firstCooldownSec: 0,    // Fern (Briarwake, Gab)
       damageReduction: 0.2, durationSec: 2,
       desc: 'The nearest ally gains 20% damage reduction for 2 s.' },
-    briar_burst: { pending: true, name: 'Briar Burst', cooldownSec: 9, firstCooldownSec: 3,  // Bramble (Briarwake, Gab)
+    briar_burst: { pending: true, name: 'Briar Burst', cooldownSec: 9, firstCooldownSec: 0,  // Bramble (Briarwake, Gab)
       damage: 18, radiusGrids: 1, slowMult: 0.5, slowSec: 1,
       desc: '18 AoE that halves move speed for 1 s.' },
   },
